@@ -4,12 +4,14 @@
     "golang-patterns": {
       "source": "affaan-m/everything-claude-code",
       "sourceType": "autoskills-registry",
-      "computedHash": "669ccfb110e3a3932669684801fc8992cda87ec6d9c1fd72ff13ae9f5e7c748e"
+      "computedHash": "5b65e73791457de85aeb17bd75297f4f848376258b01a41eb1a4de331d7b855a",
+      "previousHash": "669ccfb110e3a3932669684801fc8992cda87ec6d9c1fd72ff13ae9f5e7c748e"
     },
     "golang-testing": {
       "source": "affaan-m/everything-claude-code",
       "sourceType": "autoskills-registry",
-      "computedHash": "4c1e0c6805760534d8fd1a9fa2e4b5eb700b402f054254383437bd679d341cbd"
+      "computedHash": "bcfc98afc06746716e7419f3d7ba22a18a6eda68acfff70592b95231860ae333",
+      "previousHash": "4c1e0c6805760534d8fd1a9fa2e4b5eb700b402f054254383437bd679d341cbd"
     }
   }
 }
