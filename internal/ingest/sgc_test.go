@@ -1,56 +1,253 @@
 package ingest
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"sismo-monitor/internal/alert"
 )
 
-func TestParseExtractResult_Valid(t *testing.T) {
-	s := &SGCScraper{}
+const sampleSGCFeedJSON = `{
+	"type": "FeatureCollection",
+	"features": [
+		{
+			"type": "Feature",
+			"id": "SGC2026outcol",
+			"geometry": {
+				"type": "Point",
+				"coordinates": [4.51, -74.18, 12.0]
+			},
+			"properties": {
+				"mag": 3.4,
+				"place": "Bogota, Colombia",
+				"closerTowns": "Bogota a 5 km",
+				"utcTime": "2026-12-20 12:00",
+				"localTime": "2026-12-20 07:00"
+			}
+		},
+		{
+			"type": "Feature",
+			"id": "SGC2026yyuqoz",
+			"geometry": {
+				"type": "Point",
+				"coordinates": [7.0822, -71.9000, 0.0]
+			},
+			"properties": {
+				"mag": 2.2,
+				"place": "Venezuela - Colombia, Región Fronteriza",
+				"closerTowns": "Saravena (Arauca) a 15 km",
+				"utcTime": "2026-12-20 10:42",
+				"localTime": "2026-12-20 05:42"
+			}
+		},
+		{
+			"type": "Feature",
+			"id": "SGC2026venlocal",
+			"geometry": {
+				"type": "Point",
+				"coordinates": [9.02, -70.57, 18.5]
+			},
+			"properties": {
+				"mag": 3.8,
+				"place": "Venezuela",
+				"closerTowns": "Trujillo ( Venezuela) a 41 km, Barinas ( Venezuela) a 58 km",
+				"utcTime": "",
+				"localTime": "2026-12-20 08:15"
+			}
+		}
+	]
+}`
 
-	jsonStr := `[
-		{"magnitude":"2.8M","place":"Mesetas - Meta, Colombia","dateTime":"2026-07-12 08:14","depth":"Superficial","latitude":"3.51","longitude":"-74.18","localizacionText":"Localización: 3.51°,-74.18°","sismoId":"SGC2026npltez", "nearby": "Municipios cercanos: Lejanías (Meta) a 17 km, Mesetas (Meta) a 20 km"},
-		{"magnitude":"3.8M","place":"Mesetas - Meta, Colombia","dateTime":"2026-07-12 07:02","depth":"Superficial","latitude":"3.51","longitude":"-74.18","localizacionText":"Localización: 3.51°,-74.18°","sismoId":"SGC2026npjjsg", "nearby": ""},
-		{"magnitude":"2.2M","place":"Venezuela","dateTime":"2026-07-12 00:40","depth":"Superficial","latitude":"9.02","longitude":"-70.57","localizacionText":"Localización: 9.02°,-70.57°","sismoId":"SGC2026nowsej", "nearby": "Municipios cercanos: Trujillo ( Venezuela) a 41 km, Barinas ( Venezuela) a 58 km"}
-	]`
-
-	events, err := s.parseExtractResult(jsonStr)
+func TestParseSGCFeedJSON_Valid(t *testing.T) {
+	events, err := parseSGCFeedJSON([]byte(sampleSGCFeedJSON), nil)
 	if err != nil {
-		t.Fatalf("parseExtractResult failed: %v", err)
+		t.Fatalf("parseSGCFeedJSON failed: %v", err)
 	}
 
-	if len(events) != 3 {
-		t.Fatalf("Expected 3 events, got %d", len(events))
+	// Only the 2 events inside Venezuela's bbox should remain (Bogota excluded).
+	if len(events) != 2 {
+		t.Fatalf("Expected 2 Venezuelan events, got %d", len(events))
 	}
 
-	// Verify Event 1 (Colombia - stays as original place)
-	e1 := events[0]
-	if e1.Magnitude != 2.8 {
-		t.Errorf("Event 1: expected magnitude 2.8, got %.1f", e1.Magnitude)
+	e0 := events[0]
+	if e0.ID != "sgc-SGC2026yyuqoz" {
+		t.Errorf("Expected ID 'sgc-SGC2026yyuqoz', got %q", e0.ID)
 	}
-	if e1.Location != "Mesetas - Meta, Colombia" {
-		t.Errorf("Event 1: expected place 'Mesetas - Meta, Colombia', got %q", e1.Location)
+	if e0.Source != "SGC" {
+		t.Errorf("Expected Source 'SGC', got %q", e0.Source)
+	}
+	if e0.Latitude != 7.0822 || e0.Longitude != -71.9000 {
+		t.Errorf("Expected [lat,lon] = (7.0822, -71.9000), got (%f, %f)", e0.Latitude, e0.Longitude)
+	}
+	if e0.Depth != 0.0 {
+		t.Errorf("Expected depth 0.0, got %.1f", e0.Depth)
+	}
+	if e0.Magnitude != 2.2 {
+		t.Errorf("Expected magnitude 2.2, got %.1f", e0.Magnitude)
+	}
+	wantUTC := time.Date(2026, 12, 20, 10, 42, 0, 0, time.UTC)
+	if !e0.Time.Equal(wantUTC) {
+		t.Errorf("Expected UTC time %v, got %v", wantUTC, e0.Time)
 	}
 
-	// Verify Event 3 (Venezuela - parsed to specific location)
-	e3 := events[2]
-	if e3.Magnitude != 2.2 {
-		t.Errorf("Event 3: expected magnitude 2.2, got %.1f", e3.Magnitude)
+	// Second event tests "Venezuela" location refinement + localTime fallback (UTC-5 -> UTC).
+	e1 := events[1]
+	if e1.ID != "sgc-SGC2026venlocal" {
+		t.Errorf("Expected ID 'sgc-SGC2026venlocal', got %q", e1.ID)
 	}
-	if e3.Location != "Trujillo, Venezuela (41 km)" {
-		t.Errorf("Event 3: expected place 'Trujillo, Venezuela (41 km)', got %q", e3.Location)
+	if e1.Location != "Trujillo, Venezuela (41 km)" {
+		t.Errorf("Expected refined location 'Trujillo, Venezuela (41 km)', got %q", e1.Location)
+	}
+	if e1.Depth != 18.5 {
+		t.Errorf("Expected depth 18.5, got %.1f", e1.Depth)
+	}
+	wantFromLocal := time.Date(2026, 12, 20, 13, 15, 0, 0, time.UTC)
+	if !e1.Time.Equal(wantFromLocal) {
+		t.Errorf("Expected localTime converted to UTC %v, got %v", wantFromLocal, e1.Time)
 	}
 }
 
-func TestParseExtractResult_InvalidJSON(t *testing.T) {
-	s := &SGCScraper{}
-
-	jsonStr := `invalid json`
-	_, err := s.parseExtractResult(jsonStr)
-	if err == nil {
+func TestParseSGCFeedJSON_Invalid(t *testing.T) {
+	if _, err := parseSGCFeedJSON([]byte("invalid json"), nil); err == nil {
 		t.Error("Expected error for invalid JSON, got nil")
+	}
+	if _, err := parseSGCFeedJSON([]byte(`{"type":"Feature","features":[]}`), nil); err == nil {
+		t.Error("Expected error for non-FeatureCollection GeoJSON type, got nil")
+	}
+}
+
+func TestParseSGCFeedJSON_EmptyFeaturesIsValid(t *testing.T) {
+	events, err := parseSGCFeedJSON([]byte(`{"type":"FeatureCollection","features":[]}`), nil)
+	if err != nil {
+		t.Fatalf("Expected nil error for empty FeatureCollection, got %v", err)
+	}
+	if len(events) != 0 {
+		t.Errorf("Expected 0 events, got %d", len(events))
+	}
+}
+
+func TestSGCScraperConditionalGet304(t *testing.T) {
+	var requests atomic.Int32
+	var seenIfNoneMatch string
+	var seenIfModifiedSince string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"sgc-v1"`)
+			w.Header().Set("Last-Modified", "Mon, 21 Dec 2026 02:26:35 GMT")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(sampleSGCFeedJSON))
+			return
+		}
+		seenIfNoneMatch = r.Header.Get("If-None-Match")
+		seenIfModifiedSince = r.Header.Get("If-Modified-Since")
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	defer ts.Close()
+
+	s := NewSGCScraper(nil)
+	s.url = ts.URL
+
+	out := make(chan alert.Sismo, 10)
+	if err := s.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("First scrapeAndDispatch failed: %v", err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("Expected 2 events dispatched on first fetch, got %d", len(out))
+	}
+	<-out
+	<-out
+
+	if err := s.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("Second scrapeAndDispatch (304) failed: %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("Expected 0 events dispatched on 304, got %d", len(out))
+	}
+	if seenIfNoneMatch != `"sgc-v1"` {
+		t.Errorf("Expected If-None-Match '\"sgc-v1\"', got %q", seenIfNoneMatch)
+	}
+	if seenIfModifiedSince != "Mon, 21 Dec 2026 02:26:35 GMT" {
+		t.Errorf("Expected If-Modified-Since header, got %q", seenIfModifiedSince)
+	}
+}
+
+func TestSGCScraperCircuitBreaker(t *testing.T) {
+	var hits atomic.Int32
+	var shouldFail atomic.Bool
+	shouldFail.Store(true)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if shouldFail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"type":"FeatureCollection","features":[]}`))
+	}))
+	defer ts.Close()
+
+	s := NewSGCScraper(nil)
+	s.url = ts.URL
+	s.cooldownPeriod = 50 * time.Millisecond
+
+	for i := 0; i < s.maxFails; i++ {
+		if _, err := s.Scrape(context.Background()); err == nil {
+			t.Fatalf("Expected error on failure %d", i+1)
+		}
+	}
+	if hits.Load() != int32(s.maxFails) {
+		t.Fatalf("Expected %d server hits, got %d", s.maxFails, hits.Load())
+	}
+
+	// Breaker is OPEN — next call must fail fast without hitting server.
+	if _, err := s.Scrape(context.Background()); err == nil {
+		t.Fatal("Expected circuit breaker OPEN error, got nil")
+	}
+	if hits.Load() != int32(s.maxFails) {
+		t.Fatalf("Expected no server hit while breaker is OPEN, got %d", hits.Load())
+	}
+
+	// After cooldown elapses, a healthy test request transitions HALF_OPEN -> CLOSED.
+	time.Sleep(60 * time.Millisecond)
+	shouldFail.Store(false)
+	if _, err := s.Scrape(context.Background()); err != nil {
+		t.Fatalf("Expected HALF_OPEN test request to succeed, got %v", err)
+	}
+	if s.cbState != cbClosed {
+		t.Errorf("Expected breaker state CLOSED after recovery, got %q", s.cbState)
+	}
+}
+
+func TestSGCScraperDeduplicationRetention(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(sampleSGCFeedJSON))
+	}))
+	defer ts.Close()
+
+	s := NewSGCScraper(nil)
+	s.url = ts.URL
+	out := make(chan alert.Sismo, 10)
+
+	// Simulate an event seen 3 days ago (older than 24h, younger than 5d feed window).
+	s.seenEvents["sgc-SGC2026yyuqoz"] = time.Now().Add(-3 * 24 * time.Hour)
+
+	if err := s.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("scrapeAndDispatch failed: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("Expected only 1 unseen event (3-day-old seen ID retained), got %d", len(out))
+	}
+	got := <-out
+	if got.ID != "sgc-SGC2026venlocal" {
+		t.Errorf("Expected 'sgc-SGC2026venlocal', got %q", got.ID)
 	}
 }
 

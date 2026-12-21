@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -13,209 +12,137 @@ import (
 	"sismo-monitor/internal/geo"
 )
 
-// sgcJSEvent represents the JSON structure extracted from the web page DOM.
-type sgcJSEvent struct {
-	Magnitude        string `json:"magnitude"`
-	Place            string `json:"place"`
-	DateTime         string `json:"dateTime"`
-	Depth            string `json:"depth"`
-	Latitude         string `json:"latitude"`
-	Longitude        string `json:"longitude"`
-	LocalizacionText string `json:"localizacionText"`
-	SismoID          string `json:"sismoId"`
-	Nearby           string `json:"nearby"`
+// sgcFeedCollection models the GeoJSON FeatureCollection served by SGC's
+// archive summary feed (https://archive.sgc.gov.co/feed/v1.0.1/summary/).
+type sgcFeedCollection struct {
+	Type     string           `json:"type"`
+	Features []sgcFeedFeature `json:"features"`
 }
 
-func (s *SGCScraper) parseExtractResult(jsonStr string) ([]alert.Sismo, error) {
-	var logFn func(string, ...interface{})
-	if s != nil {
-		logFn = s.log
+type sgcFeedFeature struct {
+	Type       string            `json:"type"`
+	ID         string            `json:"id"`
+	Geometry   sgcFeedGeometry   `json:"geometry"`
+	Properties sgcFeedProperties `json:"properties"`
+}
+
+type sgcFeedGeometry struct {
+	Type string `json:"type"`
+	// Coordinates in SGC's feed are ordered [latitude, longitude, depth_km].
+	Coordinates []float64 `json:"coordinates"`
+}
+
+type sgcFeedProperties struct {
+	Mag         float64 `json:"mag"`
+	Place       string  `json:"place"`
+	CloserTowns string  `json:"closerTowns"`
+	UTCTime     string  `json:"utcTime"`
+	LocalTime   string  `json:"localTime"`
+}
+
+var (
+	sgcUTCTimeLayouts = []string{
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		time.RFC3339,
 	}
-	return parseExtractResult(jsonStr, logFn)
-}
+	sgcCOTZone = time.FixedZone("COT", -5*60*60) // Colombia time (UTC-5)
+)
 
-func (s *SGCScraper) validateEvents(events []alert.Sismo) error {
-	return validateEvents(events)
-}
-
-// sgcExtractScript returns JavaScript that extracts filtered seismic card data.
-func sgcExtractScript() string {
-	return `
-(function() {
-	var items = document.querySelectorAll('div.item');
-	var result = [];
-	for (var i = 0; i < items.length; i++) {
-		var el = items[i];
-		if (el.offsetParent === null) continue;
-
-		var idAttr = el.getAttribute('id') || '';
-		if (!idAttr.startsWith('item')) continue;
-		
-		var sismoId = idAttr.substring(4);
-		var contentEl = document.getElementById('item-content' + sismoId);
-		
-		var magEl = el.querySelector('.magnitude');
-		var magnitude = magEl ? magEl.textContent.trim() : '';
-		
-		var placeEl = el.querySelector('.place');
-		var place = placeEl ? placeEl.textContent.trim() : '';
-		
-		var dateEl = el.querySelector('.date-text');
-		var dateTime = dateEl ? dateEl.textContent.trim() : '';
-		
-		var depthEl = el.querySelector('.depth');
-		var depth = depthEl ? depthEl.textContent.trim() : '';
-		
-		var lat = '';
-		var lon = '';
-		var localizacionText = '';
-		var nearby = '';
-		
-		if (contentEl) {
-			var infoTexts = contentEl.querySelectorAll('.info-text');
-			for (var j = 0; j < infoTexts.length; j++) {
-				var txt = infoTexts[j].textContent.trim();
-				if (txt.includes('Localización:') || txt.includes('Localizacion:')) {
-					localizacionText = txt;
-					var parts = txt.split(':');
-					if (parts.length > 1) {
-						var coords = parts[1].trim().split(',');
-						if (coords.length === 2) {
-							lat = coords[0].trim().replace('°', '').replace('?', '').trim();
-							lon = coords[1].trim().replace('°', '').replace('?', '').trim();
-						}
-					}
-				}
-				if (txt.includes('Municipios cercanos:') || txt.includes('Municipios cercanos')) {
-					nearby = txt;
-				}
-			}
-		}
-		
-		if ((!lat || !lon) && contentEl) {
-			var contentText = contentEl.textContent;
-			var coordRegex = /(-?\d+\.\d+)\s*°?\s*,\s*(-?\d+\.\d+)\s*°?/;
-			var match = contentText.match(coordRegex);
-			if (match) {
-				lat = match[1];
-				lon = match[2];
-			}
-		}
-		
-		result.push({
-			magnitude: magnitude,
-			place: place,
-			dateTime: dateTime,
-			depth: depth,
-			latitude: lat,
-			longitude: lon,
-			localizacionText: localizacionText,
-			sismoId: sismoId,
-			nearby: nearby
-		});
-	}
-	return JSON.stringify(result);
-})()
-`
-}
-
-func parseExtractResult(jsonStr string, logFn func(string, ...interface{})) ([]alert.Sismo, error) {
-	var jsEvents []sgcJSEvent
-	if err := json.Unmarshal([]byte(jsonStr), &jsEvents); err != nil {
+// parseSGCFeedJSON decodes SGC's GeoJSON summary feed, keeping only valid
+// events inside the Venezuelan bounding box.
+func parseSGCFeedJSON(data []byte, logFn func(string, ...interface{})) ([]alert.Sismo, error) {
+	var feed sgcFeedCollection
+	if err := json.Unmarshal(data, &feed); err != nil {
 		return nil, fmt.Errorf("json unmarshal failed: %w", err)
 	}
+	if feed.Type != "FeatureCollection" {
+		return nil, fmt.Errorf("unexpected GeoJSON type %q (want FeatureCollection)", feed.Type)
+	}
 
-	var events []alert.Sismo
-	locHLV := time.FixedZone("HLV", -5*60*60) // Colombia timezone
-
-	for _, jsEvent := range jsEvents {
-		magStr := strings.TrimSuffix(jsEvent.Magnitude, "M")
-		magVal, err := strconv.ParseFloat(magStr, 64)
-		if err != nil {
-			if logFn != nil {
-				logFn("SGC: failed to parse magnitude %q: %v", jsEvent.Magnitude, err)
-			}
+	events := make([]alert.Sismo, 0, len(feed.Features))
+	for _, f := range feed.Features {
+		if len(f.Geometry.Coordinates) < 2 {
 			continue
 		}
 
-		var depthVal float64
-		depthClean := strings.ToLower(strings.TrimSuffix(jsEvent.Depth, "km"))
-		if depthClean != "superficial" && depthClean != "" {
-			depthVal, err = strconv.ParseFloat(depthClean, 64)
-			if err != nil && logFn != nil {
-				logFn("SGC: failed to parse depth %q: %v", jsEvent.Depth, err)
-			}
+		// SGC's feed orders coordinates as [lat, lon, depth_km].
+		latVal := f.Geometry.Coordinates[0]
+		lonVal := f.Geometry.Coordinates[1]
+		depthVal := 0.0
+		if len(f.Geometry.Coordinates) >= 3 && f.Geometry.Coordinates[2] > 0 {
+			depthVal = f.Geometry.Coordinates[2]
 		}
 
-		latVal, errLat := strconv.ParseFloat(jsEvent.Latitude, 64)
-		lonVal, errLon := strconv.ParseFloat(jsEvent.Longitude, 64)
-		if errLat != nil || errLon != nil {
-			if logFn != nil {
-				logFn("SGC: failed to parse coordinates (lat: %q, lon: %q): %v %v", jsEvent.Latitude, jsEvent.Longitude, errLat, errLon)
-			}
+		gridCell := geo.GetGridCell(latVal, lonVal)
+		if gridCell == "OUT_OF_BOUNDS" {
 			continue
 		}
 
-		var eventTime time.Time
-		layouts := []string{
-			"2006-01-02 15:04:05", "2006/01/02 15:04:05",
-			"2006-01-02 15:04", "2006/01/02 15:04",
-			"02-01-2006 15:04:05", "02/01/2006 15:04:05",
-			"02-01-2006 15:04", "02/01/2006 15:04",
-		}
-		for _, l := range layouts {
-			if t, err := time.ParseInLocation(l, jsEvent.DateTime, locHLV); err == nil {
-				eventTime = t
-				break
-			}
-		}
-		if eventTime.IsZero() {
-			if logFn != nil {
-				logFn("SGC: failed to parse date/time %q, using now", jsEvent.DateTime)
-			}
-			eventTime = time.Now().In(locHLV)
+		if f.Properties.Mag <= 0 {
+			continue
 		}
 
+		eventTime := parseSGCFeedTime(f.Properties.UTCTime, f.Properties.LocalTime, logFn)
+
+		rawID := strings.TrimSpace(f.ID)
 		var eventID string
-		sismoID := strings.TrimSpace(jsEvent.SismoID)
-		if sismoID != "" {
-			eventID = "sgc-" + sismoID
+		if rawID != "" {
+			eventID = "sgc-" + rawID
 		} else {
-			hashInput := fmt.Sprintf("sgc-%s-%s", jsEvent.DateTime, jsEvent.Place)
-			hasher := md5.New()
-			hasher.Write([]byte(hashInput))
-			eventID = "sgc-" + hex.EncodeToString(hasher.Sum(nil))[:12]
+			hashInput := fmt.Sprintf("sgc-%s-%s-%.4f-%.4f", f.Properties.UTCTime, f.Properties.Place, latVal, lonVal)
+			sum := md5.Sum([]byte(hashInput))
+			eventID = "sgc-" + hex.EncodeToString(sum[:])[:12]
 		}
 
-		dist := geo.DistanceToLaGuaira(latVal, lonVal)
-		locStr := jsEvent.Place
-		if strings.ToLower(strings.TrimSpace(locStr)) == "venezuela" && jsEvent.Nearby != "" {
-			locStr = parseSpecificLocation(locStr, jsEvent.Nearby)
+		locStr := strings.TrimSpace(f.Properties.Place)
+		if strings.EqualFold(locStr, "venezuela") && strings.TrimSpace(f.Properties.CloserTowns) != "" {
+			locStr = parseSpecificLocation(locStr, f.Properties.CloserTowns)
 		}
 		if locStr == "" {
 			locStr = "Colombia/Venezuela Region"
 		}
 
-		gridCell := geo.GetGridCell(latVal, lonVal)
-		if gridCell == "OUT_OF_BOUNDS" {
-			gridCell = "REGIONAL"
-		}
-
 		events = append(events, alert.Sismo{
 			ID:        eventID,
 			Source:    "SGC",
-			Magnitude: magVal,
+			Magnitude: f.Properties.Mag,
 			Depth:     depthVal,
 			Latitude:  latVal,
 			Longitude: lonVal,
 			Location:  locStr,
 			Time:      eventTime,
-			Distance:  dist,
+			Distance:  geo.DistanceToLaGuaira(latVal, lonVal),
 			GridCell:  gridCell,
 		})
 	}
 
 	return events, nil
+}
+
+func parseSGCFeedTime(utcRaw, localRaw string, logFn func(string, ...interface{})) time.Time {
+	if s := strings.TrimSpace(utcRaw); s != "" {
+		for _, layout := range sgcUTCTimeLayouts {
+			if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+				return t
+			}
+		}
+	}
+	if s := strings.TrimSpace(localRaw); s != "" {
+		for _, layout := range sgcUTCTimeLayouts {
+			if t, err := time.ParseInLocation(layout, s, sgcCOTZone); err == nil {
+				return t.UTC()
+			}
+		}
+	}
+	if logFn != nil {
+		logFn("SGC: failed to parse timestamps (utc=%q, local=%q), using now", utcRaw, localRaw)
+	}
+	return time.Now().UTC()
+}
+
+func (s *SGCScraper) validateEvents(events []alert.Sismo) error {
+	return validateEvents(events)
 }
 
 func validateEvents(events []alert.Sismo) error {

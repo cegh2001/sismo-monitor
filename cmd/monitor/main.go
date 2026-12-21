@@ -185,7 +185,7 @@ func main() {
 	funvisisScraper := ingest.NewFunvisisScraper(tuiLog, funvisisErrHandler)
 	spawn(func() { funvisisScraper.Start(ctx, eventChan) })
 
-	// Start SGC Colombia headless browser scraper (chromedp)
+	// Start SGC Colombia GeoJSON feed client
 	sgcScraper := ingest.NewSGCScraper(tuiLog)
 	spawn(func() { sgcScraper.Start(ctx, eventChan) })
 

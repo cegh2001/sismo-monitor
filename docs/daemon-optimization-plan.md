@@ -1,6 +1,6 @@
 # Plan de Optimización para Ejecución Continua (Daemon)
 
-> **Estado del documento:** Activo — Roadmap iterativo para optimizar `sismo-monitor` en operación continua 24/7.  
+> **Estado del documento:** Completado — Las 3 iteraciones (los 5 hallazgos) fueron implementadas y verificadas.  
 > **Última actualización:** 2026-12-20
 
 ---
@@ -30,7 +30,7 @@ Medición tomada sobre la instancia en ejecución de `monitor.exe` (PID `28444`,
 | **Iteración 1** | **MENOR** | Higiene de red y cierre limpio | `internal/ingest/usgs.go`, `internal/ingest/fdsn.go`, `internal/ingest/emsc.go`, `internal/ingest/funvisis.go`, `internal/api/simulation.go`, `cmd/monitor/main.go` | `[x]` Completado |
 | **Iteración 2** | **ALTO** | Tormenta de escrituras en `EmitGapSnapshot` | `cmd/monitor/coordinator.go`, `cmd/monitor/coordinator_state.go` | `[x]` Completado |
 | **Iteración 2** | **MEDIO-ALTO** | `GapAnalyzer` reordena todo y escribe `784 KB` sin atomicidad | `internal/alert/gap_analyzer.go` | `[x]` Completado |
-| **Iteración 3** | **CRÍTICO** | SGC levanta un Chrome headless completo cada 2 minutos | `internal/ingest/sgc.go` | `[ ]` Pendiente |
+| **Iteración 3** | **CRÍTICO** | SGC levanta un Chrome headless completo cada 2 minutos | `internal/ingest/sgc.go`, `internal/ingest/sgc_parser.go`, `internal/ingest/sgc_breaker.go`, `go.mod`, `go.sum` | `[x]` Completado |
 
 ---
 
@@ -199,9 +199,22 @@ Medición tomada sobre la instancia en ejecución de `monitor.exe` (PID `28444`,
 
 ---
 
-## 6. Notas de Iteraciones Futuras
+## 6. Iteración 3 — SGC vía GeoJSON directo sin `chromedp` (`CRÍTICO`) — Completada
 
-### Iteración 3 — SGC sin impacto en CPU/RAM/disco (`CRÍTICO`)
-- **`SGCScraper` (`internal/ingest/sgc.go`):** Mantener la fuente SGC activa (no remover).
-  1. Investigar primero si `sgc.gov.co/sismos` consume una API/JSON directa consultable por `net/http` (eliminando `chromedp` por completo).
-  2. Si `chromedp` sigue siendo necesario, bloquear por CDP tiles de Leaflet, imágenes, hojas de estilo y fuentes, aumentar el intervalo de sondeo (p. ej. de `120s` a `5m`), cambiar `time.NewTicker` por espera post-ejecución (evitando solapamientos cuando tarda más) y garantizar la limpieza explícita de directorios temporales `chromedp-runner*` al finalizar o cancelar cada intento.
+### 6.1. Endpoint oficial descubierto y verificado en vivo
+- Analizando los bundles JS del visor `sgc.gov.co/sismos`, se localizó el feed GeoJSON público oficial: `https://archive.sgc.gov.co/feed/v1.0.1/summary/five_days_2.json`.
+- Verificación en vivo (2026-12-20): `200 OK` (~146 KB, 133 eventos en 5 días, 11 dentro del bounding box de Venezuela), cabeceras `ETag` y `Last-Modified`, y soporte confirmado de Conditional GET (`If-None-Match` → `304 Not Modified`).
+- **Esquema clave:** `geometry.coordinates` en este feed usa el orden **`[lat, lon, depth_km]`** (a diferencia de GeoJSON estándar `[lon, lat, depth]`).
+
+### 6.2. Cambios aplicados
+- **Archivos:** `internal/ingest/sgc_parser.go`, `internal/ingest/sgc.go`, `internal/ingest/sgc_breaker.go`, `internal/ingest/sgc_test.go`, `cmd/monitor/main.go`, `go.mod`, `go.sum`
+- `sgc_parser.go`: eliminado el script DOM de `chromedp` e implementado `parseSGCFeedJSON`, que respeta `[lat, lon, depth_km]`, filtra por bounding box de Venezuela, refina `"Venezuela"` con `closerTowns`, parsea `utcTime` con fallback a `localTime` (COT, UTC-5) y preserva el prefijo de ID `"sgc-"`.
+- `sgc.go`: reemplazado `chromedp` por cliente `net/http` puro con `ETag`/`If-None-Match` y `Last-Modified`/`If-Modified-Since` (`304 Not Modified`), espera post-ejecución con backoff exponencial (`2m` hasta `10m`), retención de deduplicación de `7` días (superior a la ventana de `5` días del feed) y logging únicamente cuando hay eventos nuevos.
+- `sgc_breaker.go`: helpers renombrados a `*Locked` y sincronizados bajo `s.mu` (`recordFailureLocked`, `resetCircuitBreakerLocked`, `checkCircuitBreakerLocked`).
+- `go.mod` / `go.sum`: `go mod tidy` eliminó `github.com/chromedp/chromedp` y sus 6 dependencias transitivas (`cdproto`, `sysutil`, `go-json-experiment/json`, `gobwas/httphead`, `gobwas/pool`, `gobwas/ws`).
+
+### 6.3. Verificación (Iteración 3)
+- [x] `go test -count=1 ./...` aprobado en los 8 paquetes con pruebas (incluyendo nuevas pruebas para parseo GeoJSON `[lat, lon, depth]`, `FeatureCollection` vacía, Conditional GET `304`, circuit breaker y retención de deduplicación de 7 días).
+- [x] `go vet ./...` aprobado sin advertencias.
+- [x] Build temporal de `./cmd/monitor`: `22.1 MB` frente a `24.7 MB` del `monitor.exe` anterior (-2.6 MB, sin lanzamiento de procesos `chrome.exe` ni acumulación de `chromedp-runner*` en `%TEMP%`).
+- [ ] `go test -race ./...` pendiente en CI o entorno con `gcc` (sin compilador C instalado en este host Windows).

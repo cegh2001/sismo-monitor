@@ -3,22 +3,37 @@ package ingest
 import (
 	"context"
 	"fmt"
-	"os"
+	"io"
+	"math"
+	"net/http"
 	"sort"
 	"sync"
 	"time"
 
-	"github.com/chromedp/chromedp"
 	"sismo-monitor/internal/alert"
+	"sismo-monitor/internal/log"
 )
 
-// SGCScraper polls the SGC Colombia web portal using a headless browser,
-// extracting seismic events for the Venezuela/Colombia region.
+const (
+	defaultSGCFeedURL = "https://archive.sgc.gov.co/feed/v1.0.1/summary/five_days_2.json"
+	// Keep seen IDs longer than SGC's 5-day summary feed window to prevent re-dispatch.
+	sgcSeenRetention = 7 * 24 * time.Hour
+)
+
+// SGCScraper polls the SGC Colombia GeoJSON summary feed over HTTP with
+// conditional GET (ETag / If-Modified-Since) and extracts seismic events
+// inside the Venezuelan bounding box.
 type SGCScraper struct {
+	url          string
 	pollInterval time.Duration
+	client       *http.Client
 	logger       func(string, ...interface{})
 	seenEvents   map[string]time.Time
 	mu           sync.Mutex
+
+	// HTTP conditional request validators
+	etag         string
+	lastModified string
 
 	// Circuit breaker
 	cbState          string
@@ -26,16 +41,14 @@ type SGCScraper struct {
 	cbOpenedAt       time.Time
 	cooldownPeriod   time.Duration
 	maxFails         int
-
-	// DOM structure fingerprint (for detecting UI changes)
-	lastValidSelector string
-	lastColumnCount   int
 }
 
-// NewSGCScraper creates a new SGCScraper.
+// NewSGCScraper creates a new SGCScraper backed by SGC's public GeoJSON feed.
 func NewSGCScraper(logger func(string, ...interface{})) *SGCScraper {
 	return &SGCScraper{
+		url:            defaultSGCFeedURL,
 		pollInterval:   120 * time.Second,
+		client:         &http.Client{Timeout: 20 * time.Second},
 		logger:         logger,
 		seenEvents:     make(map[string]time.Time),
 		cbState:        cbClosed,
@@ -44,32 +57,47 @@ func NewSGCScraper(logger func(string, ...interface{})) *SGCScraper {
 	}
 }
 
-// Start runs the polling loop.
+// Start runs the polling loop with post-execution waits and exponential backoff
+// on failures so slow requests never overlap.
 func (s *SGCScraper) Start(ctx context.Context, out chan<- alert.Sismo) {
-	s.log("SGC scraper starting. Interval: %v", s.pollInterval)
+	s.log("SGC client starting. URL: %s, Interval: %v", s.url, s.pollInterval)
 
-	// First scrape immediately
-	s.scrapeAndDispatch(ctx, out)
-
-	ticker := time.NewTicker(s.pollInterval)
-	defer ticker.Stop()
+	backoff := s.pollInterval
+	const maxBackoff = 10 * time.Minute
 
 	for {
 		select {
 		case <-ctx.Done():
-			s.log("SGC scraper exiting.")
+			s.log("SGC client exiting.")
 			return
-		case <-ticker.C:
-			s.scrapeAndDispatch(ctx, out)
+		default:
+		}
+
+		err := s.scrapeAndDispatch(ctx, out)
+		if err != nil {
+			s.log("SGC fetch failed: %v. Backing off %v...", err, backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = time.Duration(math.Min(float64(backoff*2), float64(maxBackoff)))
+		} else {
+			backoff = s.pollInterval
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
 		}
 	}
 }
 
-func (s *SGCScraper) scrapeAndDispatch(ctx context.Context, out chan<- alert.Sismo) {
+func (s *SGCScraper) scrapeAndDispatch(ctx context.Context, out chan<- alert.Sismo) error {
 	events, err := s.Scrape(ctx)
 	if err != nil {
 		s.log("SGC scrape failed: %v", err)
-		return
+		return err
 	}
 
 	s.mu.Lock()
@@ -79,7 +107,7 @@ func (s *SGCScraper) scrapeAndDispatch(ctx context.Context, out chan<- alert.Sis
 		s.seenEvents = make(map[string]time.Time)
 	}
 
-	cutoff := time.Now().Add(-24 * time.Hour)
+	cutoff := time.Now().Add(-sgcSeenRetention)
 	for id, addedAt := range s.seenEvents {
 		if addedAt.Before(cutoff) {
 			delete(s.seenEvents, id)
@@ -98,115 +126,109 @@ func (s *SGCScraper) scrapeAndDispatch(ctx context.Context, out chan<- alert.Sis
 		return newEvents[i].Time.Before(newEvents[j].Time)
 	})
 
-	s.log("SGC scraper found %d events (%d new).", len(events), len(newEvents))
+	if len(newEvents) > 0 {
+		s.log("SGC client found %d Venezuelan events (%d new).", len(events), len(newEvents))
+	}
 	for _, e := range newEvents {
 		select {
 		case out <- e:
 		default:
 		}
 	}
+	return nil
 }
 
-// Scrape uses chromedp to load the SGC page and extract event data.
+// Scrape fetches and parses SGC's GeoJSON summary feed using conditional GET.
 func (s *SGCScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
-	// --- Circuit breaker gate ---
-	if s.cbState == cbOpen {
-		if time.Since(s.cbOpenedAt) < s.cooldownPeriod {
-			return nil, fmt.Errorf("circuit breaker OPEN: cooling down (%v remaining)",
-				s.cooldownPeriod-time.Since(s.cbOpenedAt).Round(time.Second))
-		}
-		s.cbState = cbHalfOpen
-		s.log("SGC circuit breaker: HALF_OPEN — attempting test request")
+	s.mu.Lock()
+	if err := s.checkCircuitBreakerLocked(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	feedURL := s.url
+	if feedURL == "" {
+		feedURL = defaultSGCFeedURL
+	}
+	etag := s.etag
+	lastMod := s.lastModified
+	client := s.client
+	s.mu.Unlock()
+
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
 	}
 
-	// Create chromedp context
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.WindowSize(1280, 900),
-		chromedp.Flag("disable-web-security", true),
-	)
-
-	// Detect Chrome path on Windows
-	chromePaths := []string{
-		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
-		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
-	}
-	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		chromePaths = append(chromePaths,
-			localAppData+`\Google\Chrome\Application\chrome.exe`)
-	}
-	for _, p := range chromePaths {
-		if _, err := os.Stat(p); err == nil {
-			opts = append(opts, chromedp.ExecPath(p))
-			break
-		}
-	}
-
-	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, opts...)
-	defer allocCancel()
-
-	s.log("SGC: launching headless browser...")
-	taskCtx, taskCancel := chromedp.NewContext(allocCtx)
-	defer taskCancel()
-
-	// Timeout for the entire scrape operation
-	scrapeCtx, scrapeCancel := context.WithTimeout(taskCtx, 90*time.Second)
-	defer scrapeCancel()
-
-	var resultJSON string
-	var pageTitle string
-
-	s.log("SGC: navigating to sgc.gov.co/sismos...")
-	err := chromedp.Run(scrapeCtx,
-		chromedp.Navigate("https://www.sgc.gov.co/sismos"),
-		chromedp.WaitVisible(".item-container", chromedp.ByQueryAll),
-		chromedp.Title(&pageTitle),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			s.log("SGC: page loaded (title: %s), zooming out map for regional events...", pageTitle)
-			return nil
-		}),
-		chromedp.WaitVisible(".leaflet-control-zoom-out", chromedp.ByQuery),
-		chromedp.Click(".leaflet-control-zoom-out", chromedp.ByQuery),
-		chromedp.Sleep(500*time.Millisecond),
-		chromedp.Click(".leaflet-control-zoom-out", chromedp.ByQuery),
-		chromedp.Sleep(500*time.Millisecond),
-		chromedp.Click(".leaflet-control-zoom-out", chromedp.ByQuery),
-		chromedp.Sleep(1*time.Second),
-
-		chromedp.SendKeys(`input[name="textFieldSearchEvents"]`, "Venezuela"),
-		chromedp.Sleep(2*time.Second),
-		chromedp.Evaluate(sgcExtractScript(), &resultJSON),
-	)
-
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
-		s.recordFailure()
-		return nil, fmt.Errorf("chromedp extraction failed: %w", err)
+		return nil, fmt.Errorf("creating SGC request: %w", err)
+	}
+	req.Header.Set("User-Agent", "sismo-monitor/1.0")
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	if lastMod != "" {
+		req.Header.Set("If-Modified-Since", lastMod)
 	}
 
-	// Parse the JSON result
-	events, parseErr := parseExtractResult(resultJSON, s.log)
+	resp, err := client.Do(req)
+	if err != nil {
+		s.mu.Lock()
+		s.recordFailureLocked()
+		s.mu.Unlock()
+		return nil, fmt.Errorf("GET %s failed: %w", feedURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		s.mu.Lock()
+		s.resetCircuitBreakerLocked()
+		s.mu.Unlock()
+		return nil, nil
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		s.mu.Lock()
+		s.recordFailureLocked()
+		s.mu.Unlock()
+		return nil, fmt.Errorf("HTTP response code: %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		s.mu.Lock()
+		s.recordFailureLocked()
+		s.mu.Unlock()
+		return nil, fmt.Errorf("reading SGC feed body failed: %w", err)
+	}
+
+	events, parseErr := parseSGCFeedJSON(body, s.log)
 	if parseErr != nil {
-		s.recordFailure()
-		return nil, fmt.Errorf("extract result parse failed: %w (possible UI change)", parseErr)
+		s.mu.Lock()
+		s.recordFailureLocked()
+		s.mu.Unlock()
+		return nil, fmt.Errorf("SGC feed parse failed: %w", parseErr)
 	}
 
-	if len(events) == 0 {
-		s.recordFailure()
-		return nil, fmt.Errorf("extracted 0 events — possible UI change or no Venezuela events")
-	}
-
-	// Validate data quality
 	if err := validateEvents(events); err != nil {
-		s.recordFailure()
-		return nil, fmt.Errorf("event validation failed: %w (possible format change)", err)
+		s.mu.Lock()
+		s.recordFailureLocked()
+		s.mu.Unlock()
+		return nil, fmt.Errorf("event validation failed: %w", err)
 	}
 
-	// Success — reset circuit breaker
-	s.resetCircuitBreaker()
+	respETag := resp.Header.Get("ETag")
+	respLastMod := resp.Header.Get("Last-Modified")
+	s.mu.Lock()
+	s.etag = respETag
+	s.lastModified = respLastMod
+	s.resetCircuitBreakerLocked()
+	s.mu.Unlock()
+
 	return events, nil
 }
 
 func (s *SGCScraper) log(format string, args ...interface{}) {
-	if s.logger != nil {
-		s.logger(format, args...)
-	}
+	log.Log(s.logger, format, args...)
 }
