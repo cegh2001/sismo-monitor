@@ -16,6 +16,8 @@ import (
 
 const (
 	defaultSGCFeedURL = "https://archive.sgc.gov.co/feed/v1.0.1/summary/five_days_2.json"
+	// SGC's CloudFront/S3 distribution rejects bare non-browser User-Agents with 403 AccessDenied.
+	sgcUserAgent = "Mozilla/5.0 (compatible; sismo-monitor/1.0)"
 	// Keep seen IDs longer than SGC's 5-day summary feed window to prevent re-dispatch.
 	sgcSeenRetention = 7 * 24 * time.Hour
 )
@@ -162,7 +164,8 @@ func (s *SGCScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating SGC request: %w", err)
 	}
-	req.Header.Set("User-Agent", "sismo-monitor/1.0")
+	req.Header.Set("User-Agent", sgcUserAgent)
+	req.Header.Set("Accept", "application/json")
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}

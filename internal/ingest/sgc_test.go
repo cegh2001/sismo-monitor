@@ -134,8 +134,12 @@ func TestSGCScraperConditionalGet304(t *testing.T) {
 	var requests atomic.Int32
 	var seenIfNoneMatch string
 	var seenIfModifiedSince string
+	var seenUserAgent string
+	var seenAccept string
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUserAgent = r.Header.Get("User-Agent")
+		seenAccept = r.Header.Get("Accept")
 		if requests.Add(1) == 1 {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"sgc-v1"`)
@@ -168,6 +172,12 @@ func TestSGCScraperConditionalGet304(t *testing.T) {
 	}
 	if len(out) != 0 {
 		t.Fatalf("Expected 0 events dispatched on 304, got %d", len(out))
+	}
+	if seenUserAgent != sgcUserAgent {
+		t.Errorf("Expected User-Agent %q, got %q", sgcUserAgent, seenUserAgent)
+	}
+	if seenAccept != "application/json" {
+		t.Errorf("Expected Accept 'application/json', got %q", seenAccept)
 	}
 	if seenIfNoneMatch != `"sgc-v1"` {
 		t.Errorf("Expected If-None-Match '\"sgc-v1\"', got %q", seenIfNoneMatch)
