@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -181,6 +182,7 @@ func TestGapAnalyzerBackgroundWriter(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "sismos_historicos_bg.json")
 
 	analyzer := NewGapAnalyzer(dbPath)
+	analyzer.SetWriteDebounce(50 * time.Millisecond)
 	go analyzer.StartWriter(ctx)
 
 	// Since we are writing asynchronously, Add should write to saveChan.
@@ -221,6 +223,7 @@ func TestGapAnalyzerBackgroundWriterCoalesce(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "sismos_historicos_coalesce.json")
 
 	analyzer := NewGapAnalyzer(dbPath)
+	analyzer.SetWriteDebounce(50 * time.Millisecond)
 	go analyzer.StartWriter(ctx)
 
 	// Add 5 sismos in rapid succession.
@@ -469,6 +472,157 @@ func TestGapAnalyzerSnapshotAndCount(t *testing.T) {
 	snap2 := analyzer.GetSismosSnapshot()
 	if snap2[0].ID != "s1" {
 		t.Errorf("Expected internal ID 's1' preserved, got %q", snap2[0].ID)
+	}
+}
+
+func TestGapAnalyzerDefaultDebounceAndFlushOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "flush_on_cancel.json")
+
+	analyzer := NewGapAnalyzer(dbPath)
+	if analyzer.writeDebounce != 5*time.Second {
+		t.Fatalf("Expected default writeDebounce 5s, got %v", analyzer.writeDebounce)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		analyzer.StartWriter(ctx)
+	}()
+
+	// Wait briefly until StartWriter marks writerRunning=true.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		analyzer.mu.RLock()
+		running := analyzer.writerRunning
+		analyzer.mu.RUnlock()
+		if running {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if _, err := analyzer.Add(Sismo{
+		ID:        "flush-1",
+		Source:    "USGS",
+		Magnitude: 3.7,
+		Time:      time.Now(),
+		GridCell:  "G_2_2",
+	}); err != nil {
+		t.Fatalf("Add failed: %v", err)
+	}
+
+	// Cancel immediately (well before 5s debounce) and verify final flush happens.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartWriter did not exit after cancel")
+	}
+
+	reloaded := NewGapAnalyzer(dbPath)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if reloaded.Count() != 1 || reloaded.GetSismosSnapshot()[0].ID != "flush-1" {
+		t.Fatalf("Expected flushed event 'flush-1', got %+v", reloaded.GetSismosSnapshot())
+	}
+}
+
+func TestGapAnalyzerAtomicSaveLeavesNoTempFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "atomic.json")
+
+	analyzer := NewGapAnalyzer(dbPath)
+	analyzer.SetSismos([]Sismo{
+		{ID: "atom-1", Source: "EMSC", Magnitude: 4.1, Time: time.Now(), GridCell: "G_3_3"},
+		{ID: "sim-skip", Source: "Simulation", Magnitude: 6.0, Time: time.Now(), GridCell: "G_3_3"},
+	})
+
+	if err := analyzer.Save(); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	if _, err := os.Stat(dbPath + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("Expected no leftover .tmp file after Save, stat err=%v", err)
+	}
+
+	reloaded := NewGapAnalyzer(dbPath)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if reloaded.Count() != 1 || reloaded.GetSismosSnapshot()[0].ID != "atom-1" {
+		t.Errorf("Expected only 'atom-1' persisted, got %+v", reloaded.GetSismosSnapshot())
+	}
+}
+
+func TestGapAnalyzerIncrementalAddAndUpdates(t *testing.T) {
+	tmpDir := t.TempDir()
+	analyzer := NewGapAnalyzer(filepath.Join(tmpDir, "inc.json"))
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t1 := now.Add(-3 * time.Hour)
+	t2 := now.Add(-2 * time.Hour)
+	t3 := now.Add(-1 * time.Hour)
+	tOutOfOrder := now.Add(-150 * time.Minute)
+
+	// Chronological inserts (incremental fast path).
+	if _, err := analyzer.Add(Sismo{ID: "e1", Source: "USGS", Magnitude: 2.5, Time: t1, GridCell: "G_1_1"}); err != nil {
+		t.Fatalf("Add e1: %v", err)
+	}
+	if _, err := analyzer.Add(Sismo{ID: "e2", Source: "USGS", Magnitude: 3.0, Time: t2, GridCell: "G_1_1"}); err != nil {
+		t.Fatalf("Add e2: %v", err)
+	}
+	if _, err := analyzer.Add(Sismo{ID: "e3", Source: "USGS", Magnitude: 3.2, Time: t3, GridCell: "G_1_1"}); err != nil {
+		t.Fatalf("Add e3: %v", err)
+	}
+
+	// Same-time, same-cell update (in-place fast path).
+	if _, err := analyzer.Add(Sismo{ID: "e2", Source: "USGS+Funvisis", Magnitude: 3.6, Time: t2, GridCell: "G_1_1"}); err != nil {
+		t.Fatalf("Update e2 in-place: %v", err)
+	}
+	cellEvents := analyzer.GetCellEvents("G_1_1", t1)
+	if len(cellEvents) != 3 {
+		t.Fatalf("Expected 3 cell events after in-place update, got %d", len(cellEvents))
+	}
+	if cellEvents[1].Magnitude != 3.6 || cellEvents[1].Source != "USGS+Funvisis" {
+		t.Errorf("Expected updated e2 in cell index, got %+v", cellEvents[1])
+	}
+
+	// Out-of-order insert (falls back to rebuildIndexesLocked).
+	if _, err := analyzer.Add(Sismo{ID: "e1b", Source: "EMSC", Magnitude: 2.9, Time: tOutOfOrder, GridCell: "G_1_1"}); err != nil {
+		t.Fatalf("Add out-of-order e1b: %v", err)
+	}
+
+	// Shifted time & cell update (falls back to rebuildIndexesLocked).
+	t2Moved := now.Add(-30 * time.Minute)
+	if _, err := analyzer.Add(Sismo{ID: "e2", Source: "USGS+Funvisis", Magnitude: 3.8, Time: t2Moved, GridCell: "G_2_2"}); err != nil {
+		t.Fatalf("Update e2 shifted cell/time: %v", err)
+	}
+
+	if analyzer.Count() != 4 {
+		t.Fatalf("Expected Count()=4, got %d", analyzer.Count())
+	}
+
+	g1 := analyzer.GetCellEvents("G_1_1", t1)
+	if len(g1) != 3 {
+		t.Fatalf("Expected 3 events remaining in G_1_1, got %d", len(g1))
+	}
+	if g1[0].ID != "e1" || g1[1].ID != "e1b" || g1[2].ID != "e3" {
+		t.Errorf("Expected chronological order [e1, e1b, e3] in G_1_1, got [%s, %s, %s]", g1[0].ID, g1[1].ID, g1[2].ID)
+	}
+
+	g2 := analyzer.GetCellEvents("G_2_2", t1)
+	if len(g2) != 1 || g2[0].ID != "e2" || g2[0].Magnitude != 3.8 {
+		t.Errorf("Expected moved e2 (M3.8) in G_2_2, got %+v", g2)
+	}
+
+	snap := analyzer.GetSismosSnapshot()
+	for i := 1; i < len(snap); i++ {
+		if snap[i].Time.Before(snap[i-1].Time) {
+			t.Errorf("Snapshot not sorted at index %d", i)
+		}
 	}
 }
 

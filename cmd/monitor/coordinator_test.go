@@ -311,3 +311,31 @@ func TestCoordinatorNilTuiChanHeadlessSafe(t *testing.T) {
 		t.Errorf("Expected 1 transition notification even with nil tuiChan, got %d", notif.Count())
 	}
 }
+
+func TestCoordinatorEmitGapSnapshot_BatchesAndSkipsSteadyWrites(t *testing.T) {
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	ga := alert.NewGapAnalyzer(filepath.Join(dir, "sismos.json"))
+	ga.SetSismos([]alert.Sismo{
+		{ID: "c1-1", Source: "USGS", Magnitude: 5.5, Time: now.Add(-2 * 24 * time.Hour), GridCell: "G_c1"},
+		{ID: "c2-1", Source: "USGS", Magnitude: 2.5, Time: now.Add(-1 * 24 * time.Hour), GridCell: "G_c2"},
+		{ID: "c3-1", Source: "USGS", Magnitude: 2.2, Time: now.Add(-12 * time.Hour), GridCell: "G_c3"},
+	})
+
+	store := NewCoordinatorStateStore(filepath.Join(dir, "state.json"))
+	notif := &stubNotifier{}
+	coord := NewCoordinator(ga, notif, nil, nil)
+	coord.SetStateStore(store)
+
+	// First emit records all 3 cells in a single atomic flush (not 3+ separate writes).
+	coord.EmitGapSnapshot(context.Background(), now)
+	if store.saveCount != 1 {
+		t.Fatalf("Expected exactly 1 save on first multi-cell EmitGapSnapshot, got %d", store.saveCount)
+	}
+
+	// Second emit with unchanged phases must perform 0 additional writes.
+	coord.EmitGapSnapshot(context.Background(), now.Add(1*time.Minute))
+	if store.saveCount != 1 {
+		t.Fatalf("Expected 0 additional saves on steady EmitGapSnapshot, got %d total", store.saveCount)
+	}
+}

@@ -1,7 +1,7 @@
 # Plan de Optimización para Ejecución Continua (Daemon)
 
 > **Estado del documento:** Activo — Roadmap iterativo para optimizar `sismo-monitor` en operación continua 24/7.  
-> **Última actualización:** 2026-11-21
+> **Última actualización:** 2026-12-20
 
 ---
 
@@ -28,8 +28,8 @@ Medición tomada sobre la instancia en ejecución de `monitor.exe` (PID `28444`,
 |---|---|---|---|---|
 | **Iteración 1** | **MEDIO** | TUI siempre activa, histórico duplicado sin techo y recálculo ansioso | `internal/tui/*`, `internal/alert/gap_analyzer.go`, `internal/config/config.go`, `cmd/monitor/main.go`, `cmd/monitor/coordinator.go` | `[x]` Completado |
 | **Iteración 1** | **MENOR** | Higiene de red y cierre limpio | `internal/ingest/usgs.go`, `internal/ingest/fdsn.go`, `internal/ingest/emsc.go`, `internal/ingest/funvisis.go`, `internal/api/simulation.go`, `cmd/monitor/main.go` | `[x]` Completado |
-| **Iteración 2** | **ALTO** | Tormenta de escrituras en `EmitGapSnapshot` | `cmd/monitor/coordinator.go`, `cmd/monitor/coordinator_state.go` | `[ ]` Pendiente |
-| **Iteración 2** | **MEDIO-ALTO** | `GapAnalyzer` reordena todo y escribe `784 KB` sin atomicidad | `internal/alert/gap_analyzer.go` | `[ ]` Pendiente |
+| **Iteración 2** | **ALTO** | Tormenta de escrituras en `EmitGapSnapshot` | `cmd/monitor/coordinator.go`, `cmd/monitor/coordinator_state.go` | `[x]` Completado |
+| **Iteración 2** | **MEDIO-ALTO** | `GapAnalyzer` reordena todo y escribe `784 KB` sin atomicidad | `internal/alert/gap_analyzer.go` | `[x]` Completado |
 | **Iteración 3** | **CRÍTICO** | SGC levanta un Chrome headless completo cada 2 minutos | `internal/ingest/sgc.go` | `[ ]` Pendiente |
 
 ---
@@ -175,11 +175,31 @@ Medición tomada sobre la instancia en ejecución de `monitor.exe` (PID `28444`,
 
 ---
 
-## 5. Notas de Iteraciones Futuras
+## 5. Iteración 2 — Persistencia eficiente y atomicidad (`ALTO` + `MEDIO-ALTO`) — Completada
 
-### Iteración 2 — Persistencia eficiente y atomicidad (`ALTO` + `MEDIO-ALTO`)
-- **`EmitGapSnapshot` (`cmd/monitor/coordinator.go`, `cmd/monitor/coordinator_state.go`):** Eliminar las 185 escrituras por evento; actualizar en memoria y persistir `coordinator_state.json` en disco únicamente cuando existan cambios reales de fase (`prev != ph.Phase`) o cooldown/notificación, con un máximo de una escritura al final del ciclo.
-- **`GapAnalyzer` (`internal/alert/gap_analyzer.go`):** Evitar copiar, reordenar y reconstruir ambos mapas sobre todos los eventos en cada `Add()` cuando la inserción pueda mantenerse incrementalmente; ampliar el debounce del escritor de `50 ms` a `5–10s`; implementar escritura atómica mediante archivo `.tmp` y `os.Rename`.
+### 5.1. Eliminación de tormenta de escrituras en `CoordinatorStateStore` y `EmitGapSnapshot` (`ALTO`)
+- **Archivos:** `cmd/monitor/coordinator_state.go`, `cmd/monitor/coordinator.go`, `cmd/monitor/coordinator_state_test.go`, `cmd/monitor/coordinator_test.go`
+- **Cambios aplicados:**
+  - `CoordinatorStateStore` mantiene el flag `dirty` y retiene `s.mu` durante la mutación y `saveLocked()`; los setters directos (`SetPrevState`, `SetCooldown`, `PruneNotified`) omiten escrituras cuando no hay cambios reales.
+  - Se añadieron métodos diferidos (`SetPrevStateDeferred`, `SetCooldownDeferred`, `MarkNotifiedDeferred`) y `Flush()` con escritura atómica (`.tmp` + `Sync()` + `Close()` + `os.Rename`, eliminando el temporal en caso de error).
+  - `EmitGapSnapshot` acumula los cambios por celda durante el recorrido y ejecuta un único `Flush()` al final del ciclo: **0 escrituras** si no cambió ninguna celda y **máximo 1 escritura atómica** por ciclo independientemente del número de celdas.
+
+### 5.2. Indexación incremental, debounce coalescido y persistencia atómica en `GapAnalyzer` (`MEDIO-ALTO`)
+- **Archivos:** `internal/alert/gap_analyzer.go`, `internal/alert/gap_analyzer_test.go`
+- **Cambios aplicados:**
+  - Persistencia desacoplada de `g.mu` mediante `saveMu` y `snapshotRealSismosLocked()`: el serializado JSON y la escritura atómica (`.tmp` + `Sync()` + `Close()` + `os.Rename`) no bloquean lecturas ni inserciones.
+  - Debounce predeterminado aumentado de `50 ms` a `5s` (`defaultGapWriteDebounce`, configurable con `SetWriteDebounce` para pruebas) con `*time.Timer` reutilizable y drenado seguro de `saveChan` al cancelar contexto en `StartWriter`.
+  - `cleanupOldSismosLocked` verifica el prefijo en O(1) y solo copia con `sort.Search` cuando expiran eventos mayores a 2 años.
+  - `Add()` actualiza en sitio cuando el ID ya existe con misma fecha y celda, y usa inserción incremental O(1) cuando el evento nuevo llega en orden cronológico dentro de la ventana de 2 años; solo recurre a `rebuildIndexesLocked()` ante cambios de fecha/celda, llegadas fuera de orden o podas.
+
+### 5.3. Verificación (Iteración 2)
+- [x] `go test -count=1 ./...` aprobado en los 8 paquetes con pruebas (incluyendo nuevas pruebas para no-op writes, batch `Flush()`, debounce por defecto/flush al cancelar, guardado atómico sin `.tmp` residual e inserción/actualización incremental).
+- [x] `go vet ./...` y compilación temporal de `./cmd/monitor` aprobados sin advertencias.
+- [ ] `go test -race ./...` pendiente en CI o entorno con `gcc` (sin compilador C instalado en este host Windows).
+
+---
+
+## 6. Notas de Iteraciones Futuras
 
 ### Iteración 3 — SGC sin impacto en CPU/RAM/disco (`CRÍTICO`)
 - **`SGCScraper` (`internal/ingest/sgc.go`):** Mantener la fuente SGC activa (no remover).

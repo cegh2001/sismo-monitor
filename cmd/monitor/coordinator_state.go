@@ -24,9 +24,11 @@ type CoordinatorState struct {
 
 // CoordinatorStateStore manages persistent coordinator state.
 type CoordinatorStateStore struct {
-	mu    sync.Mutex
-	path  string
-	state CoordinatorState
+	mu        sync.Mutex
+	path      string
+	state     CoordinatorState
+	dirty     bool
+	saveCount int
 }
 
 // NewCoordinatorStateStore creates a new state store backed by the given file path.
@@ -95,13 +97,42 @@ func (s *CoordinatorStateStore) saveLocked() error {
 	}
 
 	tmpPath := s.path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("coordinator state open tmp: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("coordinator state write: %w", err)
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("coordinator state sync: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("coordinator state close: %w", err)
+	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("coordinator state rename: %w", err)
 	}
+	s.dirty = false
+	s.saveCount++
 	return nil
+}
+
+// Flush persists pending deferred changes to disk. It is a no-op when no
+// mutations have occurred since the last successful save.
+func (s *CoordinatorStateStore) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dirty {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // GetPrevState returns the previous phase for a cell.
@@ -111,12 +142,29 @@ func (s *CoordinatorStateStore) GetPrevState(cell string) alert.SwarmPhase {
 	return s.state.PrevState[cell]
 }
 
-// SetPrevState sets the previous phase for a cell and persists.
+// SetPrevState sets the previous phase for a cell and persists if changed.
 func (s *CoordinatorStateStore) SetPrevState(cell string, phase alert.SwarmPhase) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.state.PrevState[cell]; ok && cur == phase {
+		return nil
+	}
 	s.state.PrevState[cell] = phase
-	s.mu.Unlock()
-	return s.Save()
+	s.dirty = true
+	return s.saveLocked()
+}
+
+// SetPrevStateDeferred updates the previous phase in memory and marks the store
+// dirty when the value changed. Call Flush to persist batched changes once.
+func (s *CoordinatorStateStore) SetPrevStateDeferred(cell string, phase alert.SwarmPhase) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.state.PrevState[cell]; ok && cur == phase {
+		return false
+	}
+	s.state.PrevState[cell] = phase
+	s.dirty = true
+	return true
 }
 
 // GetCooldown returns the last-notified time for a cell.
@@ -127,12 +175,29 @@ func (s *CoordinatorStateStore) GetCooldown(cell string) (time.Time, bool) {
 	return t, ok
 }
 
-// SetCooldown sets the last-notified time for a cell and persists.
+// SetCooldown sets the last-notified time for a cell and persists if changed.
 func (s *CoordinatorStateStore) SetCooldown(cell string, t time.Time) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.state.Cooldown[cell]; ok && cur.Equal(t) {
+		return nil
+	}
 	s.state.Cooldown[cell] = t
-	s.mu.Unlock()
-	return s.Save()
+	s.dirty = true
+	return s.saveLocked()
+}
+
+// SetCooldownDeferred updates the cooldown in memory and marks the store dirty
+// when the value changed. Call Flush to persist batched changes once.
+func (s *CoordinatorStateStore) SetCooldownDeferred(cell string, t time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.state.Cooldown[cell]; ok && cur.Equal(t) {
+		return false
+	}
+	s.state.Cooldown[cell] = t
+	s.dirty = true
+	return true
 }
 
 // AlreadyNotified returns true if the notification key was already dispatched.
@@ -152,22 +217,43 @@ func (s *CoordinatorStateStore) MarkNotified(key string) error {
 		return nil
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.state.Notified[key] = time.Now()
-	s.mu.Unlock()
-	return s.Save()
+	s.dirty = true
+	return s.saveLocked()
 }
 
-// PruneNotified removes notification keys older than maxAge.
+// MarkNotifiedDeferred records the notification key in memory and marks the
+// store dirty. Call Flush to persist batched changes once.
+func (s *CoordinatorStateStore) MarkNotifiedDeferred(key string) bool {
+	if key == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Notified[key] = time.Now()
+	s.dirty = true
+	return true
+}
+
+// PruneNotified removes notification keys older than maxAge and persists only
+// if at least one key was deleted.
 func (s *CoordinatorStateStore) PruneNotified(maxAge time.Duration) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	cutoff := time.Now().Add(-maxAge)
+	removed := 0
 	for k, t := range s.state.Notified {
 		if !t.After(cutoff) {
 			delete(s.state.Notified, k)
+			removed++
 		}
 	}
-	s.mu.Unlock()
-	return s.Save()
+	if removed == 0 {
+		return nil
+	}
+	s.dirty = true
+	return s.saveLocked()
 }
 
 // GetAllState returns the full state (for debugging/testing).

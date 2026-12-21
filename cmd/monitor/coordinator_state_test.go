@@ -132,3 +132,90 @@ func TestCoordinatorStateStore_EmptyKeyIsNoop(t *testing.T) {
 		t.Errorf("MarkNotified empty key should be no-op: %v", err)
 	}
 }
+
+func TestCoordinatorStateStore_SkipsNoOpWrites(t *testing.T) {
+	dir := t.TempDir()
+	store := NewCoordinatorStateStore(filepath.Join(dir, "state.json"))
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if err := store.SetPrevState("G_1_1", alert.PhaseAtencion); err != nil {
+		t.Fatalf("initial SetPrevState: %v", err)
+	}
+	if err := store.SetCooldown("G_1_1", now); err != nil {
+		t.Fatalf("initial SetCooldown: %v", err)
+	}
+	if err := store.MarkNotified("event:fresh"); err != nil {
+		t.Fatalf("initial MarkNotified: %v", err)
+	}
+	savesBefore := store.saveCount
+
+	if err := store.SetPrevState("G_1_1", alert.PhaseAtencion); err != nil {
+		t.Fatalf("repeat SetPrevState: %v", err)
+	}
+	if err := store.SetCooldown("G_1_1", now); err != nil {
+		t.Fatalf("repeat SetCooldown: %v", err)
+	}
+	if err := store.PruneNotified(24 * time.Hour); err != nil {
+		t.Fatalf("no-op PruneNotified: %v", err)
+	}
+
+	if store.saveCount != savesBefore {
+		t.Errorf("Expected no extra saves on no-op mutations: before=%d, after=%d", savesBefore, store.saveCount)
+	}
+}
+
+func TestCoordinatorStateStore_DeferredBatchFlush(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	store := NewCoordinatorStateStore(path)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if !store.SetPrevStateDeferred("G_1_1", alert.PhaseAtencion) {
+		t.Error("Expected first SetPrevStateDeferred to report change")
+	}
+	if store.SetPrevStateDeferred("G_1_1", alert.PhaseAtencion) {
+		t.Error("Expected duplicate SetPrevStateDeferred to report no change")
+	}
+	if !store.SetPrevStateDeferred("G_2_2", alert.PhaseEstable) {
+		t.Error("Expected first SetPrevStateDeferred for new zero-phase cell to report change")
+	}
+	if !store.SetCooldownDeferred("G_1_1", now) {
+		t.Error("Expected SetCooldownDeferred to report change")
+	}
+	if !store.MarkNotifiedDeferred("event:batch-1") {
+		t.Error("Expected MarkNotifiedDeferred to report change")
+	}
+	if store.MarkNotifiedDeferred("") {
+		t.Error("Expected empty MarkNotifiedDeferred to return false")
+	}
+
+	if store.saveCount != 0 {
+		t.Fatalf("Expected 0 disk writes before Flush, got %d", store.saveCount)
+	}
+
+	if err := store.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	if store.saveCount != 1 {
+		t.Fatalf("Expected exactly 1 disk write after Flush, got %d", store.saveCount)
+	}
+
+	// Second Flush with no mutations must be a no-op.
+	if err := store.Flush(); err != nil {
+		t.Fatalf("second Flush failed: %v", err)
+	}
+	if store.saveCount != 1 {
+		t.Fatalf("Expected saveCount to stay 1 after clean Flush, got %d", store.saveCount)
+	}
+
+	reloaded := NewCoordinatorStateStore(path)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("Load reloaded state: %v", err)
+	}
+	if got := reloaded.GetPrevState("G_1_1"); got != alert.PhaseAtencion {
+		t.Errorf("Expected reloaded G_1_1 PhaseAtencion, got %v", got)
+	}
+	if !reloaded.AlreadyNotified("event:batch-1") {
+		t.Error("Expected reloaded state to contain event:batch-1")
+	}
+}

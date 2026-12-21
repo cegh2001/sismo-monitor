@@ -179,7 +179,7 @@ func (c *Coordinator) EmitGapSnapshot(ctx context.Context, now time.Time) []aler
 				c.log("Phase transition %v -> %v for cell %s already notified (persistent dedup), skipping", prev, ph.Phase, ph.GridCell)
 				// Still update prevState even if we skip notification
 				if c.stateStore != nil {
-					_ = c.stateStore.SetPrevState(ph.GridCell, ph.Phase)
+					c.stateStore.SetPrevStateDeferred(ph.GridCell, ph.Phase)
 				} else {
 					c.prevState[ph.GridCell] = ph.Phase
 				}
@@ -194,14 +194,14 @@ func (c *Coordinator) EmitGapSnapshot(ctx context.Context, now time.Time) []aler
 
 			// Update cooldown
 			if c.stateStore != nil {
-				_ = c.stateStore.SetCooldown(ph.GridCell, now)
+				c.stateStore.SetCooldownDeferred(ph.GridCell, now)
 			} else {
 				c.cooldown[ph.GridCell] = now
 			}
 
 			// Mark as notified in persistent store
 			if c.stateStore != nil {
-				_ = c.stateStore.MarkNotified(phaseKey)
+				c.stateStore.MarkNotifiedDeferred(phaseKey)
 			}
 
 			if c.gemma != nil {
@@ -232,9 +232,15 @@ func (c *Coordinator) EmitGapSnapshot(ctx context.Context, now time.Time) []aler
 		}
 		// Update prevState
 		if c.stateStore != nil {
-			_ = c.stateStore.SetPrevState(ph.GridCell, ph.Phase)
+			c.stateStore.SetPrevStateDeferred(ph.GridCell, ph.Phase)
 		} else {
 			c.prevState[ph.GridCell] = ph.Phase
+		}
+	}
+
+	if c.stateStore != nil {
+		if err := c.stateStore.Flush(); err != nil {
+			c.log("Failed to flush coordinator state: %v", err)
 		}
 	}
 	return snapshot
