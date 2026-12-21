@@ -9,7 +9,7 @@ type Sismo struct {
 	ID        string    `json:"id"`
 	Source    string    `json:"source"` // "EMSC" | "Funvisis" | "Simulation"
 	Magnitude float64   `json:"magnitude"`
-	Depth     float64   `json:"depth"`
+	Depth     float64   `json:"depth"` // Focal depth in km
 	Latitude  float64   `json:"latitude"`
 	Longitude float64   `json:"longitude"`
 	Location  string    `json:"location"`
@@ -107,4 +107,3 @@ type SynthesisResponse struct {
 	ModelUsed   string     `json:"model_used"`
 	GeneratedAt time.Time  `json:"generated_at"`
 }
-

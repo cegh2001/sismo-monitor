@@ -270,6 +270,22 @@ func TestParseSpecificLocation(t *testing.T) {
 		}
 	})
 
+	t.Run("nearest municipality wins", func(t *testing.T) {
+		res := parseSpecificLocation("Venezuela", "Trujillo ( Venezuela) a 54 km, Barinas ( Venezuela) a 44 km")
+		expected := "Barinas, Venezuela (44 km)"
+		if res != expected {
+			t.Errorf("Expected %q, got %q", expected, res)
+		}
+	})
+
+	t.Run("place country fallback", func(t *testing.T) {
+		res := parseSpecificLocation("Bogota, Colombia", "Bogota a 5 km")
+		expected := "Bogota, Colombia (5 km)"
+		if res != expected {
+			t.Errorf("Expected %q, got %q", expected, res)
+		}
+	})
+
 	t.Run("empty nearby", func(t *testing.T) {
 		res := parseSpecificLocation("Venezuela", "")
 		expected := "Venezuela"

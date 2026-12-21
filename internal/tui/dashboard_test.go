@@ -365,6 +365,9 @@ func TestViewDashboard(t *testing.T) {
 	if !strings.Contains(view, "LATEST SEISMIC EVENTS") {
 		t.Error("Dashboard view should contain LATEST SEISMIC EVENTS section")
 	}
+	if !strings.Contains(view, "Depth (km)") || !strings.Contains(view, "Distance (km)") {
+		t.Error("Dashboard view should label depth and distance as kilometers")
+	}
 	if !strings.Contains(view, "LATEST SYSTEM LOGS") {
 		t.Error("Dashboard view should contain LATEST SYSTEM LOGS section")
 	}

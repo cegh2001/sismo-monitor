@@ -72,7 +72,7 @@ func (m Model) View() string {
 		}
 	}
 	s.WriteString(sismosHeader)
-	fmt.Fprintf(&s, "  %-10s  %-8s  %-6s  %-8s  %-8s  %-45s\n", "Source", "Time", "Mag", "Depth", "Distance", "Location")
+	fmt.Fprintf(&s, "  %-10s  %-8s  %-6s  %-11s  %-12s  %-45s\n", "Source", "Time", "Mag", "Depth (km)", "Distance (km)", "Location")
 	if len(m.Sismos) == 0 {
 		s.WriteString("  (No seismic events processed yet)\n")
 	} else {

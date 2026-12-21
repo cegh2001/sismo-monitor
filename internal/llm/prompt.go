@@ -24,6 +24,7 @@ REGLAS OBLIGATORIAS:
 6. Estructura concisa (máximo ~450 palabras) en: Resumen Ejecutivo, Diagnóstico Físico Narrativo y Fuentes/Referencias.
 7. Si está disponible el historial de análisis previos ('previous_analyses_history'), evalúa la evolución temporal del sistema (menciona si el riesgo escaló, se mantuvo o si comenzó a disiparse respecto al informe anterior).
 8. CONTEXTO DE UBICACIÓN, DOBLETE HISTÓRICO Y DISTANCIA DEL USUARIO:
+   Todas las profundidades y distancias de los datos deterministas están expresadas en kilómetros (km).
    El usuario se encuentra ubicado en La Guaira, Venezuela (costa central, sistema de fallas de San Sebastián) y vivió el doblete histórico del 24 de junio de 2026: M7.2 (18:04 VET) + M7.5 (18:05 VET) en G_9_12 (San Felipe/Yumare, sistema Morón/Boconó-San Sebastián), seguido 49 minutos después por un M5.0 en G_13_13 frente a Catia La Mar. No confundas el M5.0 posterior con parte del doblete principal M7.2+M7.5.
    En cada informe, evalúa explícitamente la distancia y el riesgo real actual para La Guaira:
    - Si la falla crítica activa es San Sebastián (cercana a La Guaira): Destaca el riesgo directo e intensidad de sacudida local esperada en La Guaira.

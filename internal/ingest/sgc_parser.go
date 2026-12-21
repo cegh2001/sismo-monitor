@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +48,8 @@ var (
 		"2006-01-02 15:04",
 		time.RFC3339,
 	}
-	sgcCOTZone = time.FixedZone("COT", -5*60*60) // Colombia time (UTC-5)
+	sgcCOTZone         = time.FixedZone("COT", -5*60*60) // Colombia time (UTC-5)
+	sgcDistancePattern = regexp.MustCompile(`(?i)\ba\s+([0-9]+(?:[.,][0-9]+)?)\s*(?:km|kil(?:ó|o)?metros?)\b`)
 )
 
 // parseSGCFeedJSON decodes SGC's GeoJSON summary feed, keeping only valid
@@ -96,7 +99,7 @@ func parseSGCFeedJSON(data []byte, logFn func(string, ...interface{})) ([]alert.
 		}
 
 		locStr := strings.TrimSpace(f.Properties.Place)
-		if strings.EqualFold(locStr, "venezuela") && strings.TrimSpace(f.Properties.CloserTowns) != "" {
+		if strings.TrimSpace(f.Properties.CloserTowns) != "" {
 			locStr = parseSpecificLocation(locStr, f.Properties.CloserTowns)
 		}
 		if locStr == "" {
@@ -167,25 +170,77 @@ func parseSpecificLocation(place string, nearby string) string {
 		return place
 	}
 
-	prefix := "Municipios cercanos:"
-	if strings.HasPrefix(nearby, prefix) {
-		nearby = strings.TrimSpace(strings.TrimPrefix(nearby, prefix))
+	nearby = regexp.MustCompile(`(?i)^Municipios cercanos:\s*`).ReplaceAllString(nearby, "")
+
+	type locationCandidate struct {
+		name     string
+		distance float64
 	}
 
-	parts := strings.Split(nearby, ",")
-	if len(parts) == 0 || parts[0] == "" {
+	candidates := make([]locationCandidate, 0)
+	for _, part := range strings.Split(nearby, ",") {
+		part = strings.TrimSpace(part)
+		match := sgcDistancePattern.FindStringSubmatchIndex(part)
+		if match == nil {
+			continue
+		}
+
+		distanceText := part[match[2]:match[3]]
+		distanceText = strings.ReplaceAll(distanceText, ",", ".")
+		distance, err := strconv.ParseFloat(distanceText, 64)
+		if err != nil {
+			continue
+		}
+
+		name := strings.TrimSpace(part[:match[0]])
+		name = strings.TrimSpace(strings.Trim(name, "-"))
+		name = strings.Join(strings.Fields(name), " ")
+		if name == "" {
+			continue
+		}
+
+		candidates = append(candidates, locationCandidate{name: name, distance: distance})
+	}
+
+	if len(candidates) == 0 {
 		return place
 	}
 
-	firstMun := strings.TrimSpace(parts[0])
-	if strings.Contains(firstMun, "( Venezuela)") {
-		firstMun = strings.ReplaceAll(firstMun, "( Venezuela)", ", Venezuela")
+	nearest := candidates[0]
+	for _, candidate := range candidates[1:] {
+		if candidate.distance < nearest.distance {
+			nearest = candidate
+		}
 	}
-	if strings.Contains(firstMun, " a ") {
-		firstMun = strings.Replace(firstMun, " a ", " (", 1) + ")"
-	}
-	firstMun = strings.ReplaceAll(firstMun, " ,", ",")
-	firstMun = strings.Join(strings.Fields(firstMun), " ")
 
-	return firstMun
+	locationName := nearest.name
+	department := ""
+	if open := strings.LastIndex(locationName, "("); open >= 0 && strings.HasSuffix(locationName, ")") {
+		department = strings.TrimSpace(locationName[open+1 : len(locationName)-1])
+		locationName = strings.TrimSpace(locationName[:open])
+	}
+
+	if department != "" {
+		if strings.EqualFold(department, "venezuela") || strings.EqualFold(department, "colombia") {
+			department = strings.Title(strings.ToLower(department))
+		}
+		locationName = strings.Join(strings.Fields(locationName), " ")
+		locationName += ", " + department
+	} else if strings.Contains(strings.ToLower(place), "venezuela") &&
+		!strings.Contains(strings.ToLower(place), "colombia") {
+		locationName += ", Venezuela"
+	} else if strings.Contains(strings.ToLower(place), "colombia") &&
+		!strings.Contains(strings.ToLower(place), "venezuela") {
+		locationName += ", Colombia"
+	}
+
+	distanceText := formatSGCDistance(nearest.distance)
+	return fmt.Sprintf("%s (%s km)", strings.TrimSpace(locationName), distanceText)
+}
+
+func formatSGCDistance(distance float64) string {
+	if distance == float64(int64(distance)) {
+		return strconv.FormatInt(int64(distance), 10)
+	}
+	return strconv.FormatFloat(distance, 'f', 1, 64)
 }
