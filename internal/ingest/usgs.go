@@ -27,6 +27,8 @@ type USGSClient struct {
 	seenEvents   map[string]time.Time
 	mu           sync.Mutex
 	statsCount   int
+	etag         string
+	lastModified string
 }
 
 // NewUSGSClient creates a new USGSClient.
@@ -121,7 +123,9 @@ func (c *USGSClient) fetchAndDispatch(ctx context.Context, out chan<- alert.Sism
 		return newEvents[i].Time.Before(newEvents[j].Time)
 	})
 
-	c.log("USGS client found %d Venezuelan events (%d new).", len(events), len(newEvents))
+	if len(newEvents) > 0 {
+		c.log("USGS client found %d Venezuelan events (%d new).", len(events), len(newEvents))
+	}
 	for _, e := range newEvents {
 		select {
 		case out <- e:
@@ -137,13 +141,32 @@ func (c *USGSClient) Fetch(ctx context.Context) ([]alert.Sismo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
+
+	c.mu.Lock()
+	etag := c.etag
+	lastMod := c.lastModified
+	c.mu.Unlock()
+
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	if lastMod != "" {
+		req.Header.Set("If-Modified-Since", lastMod)
+	}
+
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s failed: %w", c.url, err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, nil
+	}
+
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("HTTP response code: %d", resp.StatusCode)
 	}
 
@@ -156,6 +179,13 @@ func (c *USGSClient) Fetch(ctx context.Context) ([]alert.Sismo, error) {
 	if err := json.Unmarshal(body, &geoJSON); err != nil {
 		return nil, fmt.Errorf("unmarshal USGS GeoJSON failed: %w", err)
 	}
+
+	respETag := resp.Header.Get("ETag")
+	respLastMod := resp.Header.Get("Last-Modified")
+	c.mu.Lock()
+	c.etag = respETag
+	c.lastModified = respLastMod
+	c.mu.Unlock()
 
 	var events []alert.Sismo
 	for _, f := range geoJSON.Features {

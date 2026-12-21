@@ -137,3 +137,68 @@ func TestUSGSClientDeduplication(t *testing.T) {
 		t.Fatalf("Expected 0 events dispatched (deduplicated), got %d", len(out))
 	}
 }
+
+func TestUSGSClientConditionalGet304(t *testing.T) {
+	mockGeoJSON := `{
+		"type": "FeatureCollection",
+		"features": [
+			{
+				"type": "Feature",
+				"properties": {
+					"mag": 3.1,
+					"place": "La Guaira, Venezuela",
+					"time": 1720645000000
+				},
+				"geometry": {
+					"type": "Point",
+					"coordinates": [-66.93, 10.60, 10.0]
+				},
+				"id": "us304"
+			}
+		]
+	}`
+
+	var requests int
+	var seenIfNoneMatch string
+	var seenIfModifiedSince string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"usgs-v1"`)
+			w.Header().Set("Last-Modified", "Mon, 01 Jan 2026 00:00:00 GMT")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(mockGeoJSON))
+			return
+		}
+		seenIfNoneMatch = r.Header.Get("If-None-Match")
+		seenIfModifiedSince = r.Header.Get("If-Modified-Since")
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	defer ts.Close()
+
+	client := NewUSGSClient(ts.URL, nil, nil)
+	out := make(chan alert.Sismo, 10)
+
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("First fetchAndDispatch failed: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("Expected 1 event on first fetch, got %d", len(out))
+	}
+	<-out
+
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("Second fetchAndDispatch (304) failed: %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("Expected 0 events on 304 response, got %d", len(out))
+	}
+	if seenIfNoneMatch != `"usgs-v1"` {
+		t.Errorf("Expected If-None-Match '\"usgs-v1\"', got %q", seenIfNoneMatch)
+	}
+	if seenIfModifiedSince != "Mon, 01 Jan 2026 00:00:00 GMT" {
+		t.Errorf("Expected If-Modified-Since header, got %q", seenIfModifiedSince)
+	}
+}

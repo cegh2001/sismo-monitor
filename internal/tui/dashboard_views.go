@@ -45,25 +45,36 @@ func (m Model) View() string {
 		return m.renderGemmaView()
 	}
 
-	var s string
-	s += doubleDivider
-	s += "                            VENEZUELAN SEISMIC MONITOR & ALERT SYSTEM\n"
-	s += doubleDivider
-	s += fmt.Sprintf("  STATUS: Active | EMSC: Connected | Funvisis: Polling | USGS: Polling | API: 127.0.0.1:%s\n", m.Port)
-	s += fmt.Sprintf("  ACTION: %s\n", m.statusMsg)
-	s += singleDivider
-	s += "  STATISTICS:\n"
-	s += fmt.Sprintf("  Total: %-3d | Local: %-3d | Swarms: %-2d | Instab: %-2d | Active Gaps: %-2d | SwarmQ: %-2d\n",
+	var s strings.Builder
+	s.WriteString(doubleDivider)
+	s.WriteString("                            VENEZUELAN SEISMIC MONITOR & ALERT SYSTEM\n")
+	s.WriteString(doubleDivider)
+	fmt.Fprintf(&s, "  STATUS: Active | EMSC: Connected | Funvisis: Polling | USGS: Polling | API: 127.0.0.1:%s\n", m.Port)
+	fmt.Fprintf(&s, "  ACTION: %s\n", m.statusMsg)
+	s.WriteString(singleDivider)
+	s.WriteString("  STATISTICS:\n")
+	fmt.Fprintf(&s, "  Total: %-3d | Local: %-3d | Swarms: %-2d | Instab: %-2d | Active Gaps: %-2d | SwarmQ: %-2d\n",
 		m.Stats.TotalEvents, m.Stats.LocalEvents, m.Stats.SwarmCount, m.Stats.InstabilityCount, m.Stats.ActiveGaps, m.Stats.SwarmQueueLen)
-	s += fmt.Sprintf("  Sources: EMSC:%-3d | Funvisis:%-3d | USGS:%-3d | USGS_FDSN:%-3d | SGC:%-3d | Sim:%-3d\n",
+	fmt.Fprintf(&s, "  Sources: EMSC:%-3d | Funvisis:%-3d | USGS:%-3d | USGS_FDSN:%-3d | SGC:%-3d | Sim:%-3d\n",
 		m.Stats.EmscEvents, m.Stats.FunvisisCount, m.Stats.USGSEvents, m.Stats.SgcEvents, m.Stats.IrisEvents, m.Stats.SimEvents)
-	s += fmt.Sprintf("  Threat Levels: Info:%-3d | Pre-Alert:%-3d | Critical:%-3d | USGS Polls:%-3d\n",
+	fmt.Fprintf(&s, "  Threat Levels: Info:%-3d | Pre-Alert:%-3d | Critical:%-3d | USGS Polls:%-3d\n",
 		m.Stats.InfoCount, m.Stats.PreAlertCount, m.Stats.CriticalCount, m.Stats.USGSPolls)
-	s += singleDivider
-	s += "  LATEST SEISMIC EVENTS (Use Left/Right Arrows to scroll):\n"
-	s += fmt.Sprintf("  %-10s  %-8s  %-6s  %-8s  %-8s  %-45s\n", "Source", "Time", "Mag", "Depth", "Distance", "Location")
+	s.WriteString(singleDivider)
+
+	sismosHeader := "  LATEST SEISMIC EVENTS (Use Left/Right Arrows to scroll):\n"
+	if len(m.Sismos) > 0 {
+		start := len(m.Sismos) - 1 - m.sismoScroll
+		if m.sismoScroll > 0 {
+			sismosHeader = strings.Replace(sismosHeader, "  LATEST SEISMIC EVENTS", "  LATEST SEISMIC EVENTS [▲ More recent sismos above]", 1)
+		}
+		if start-10 >= 0 {
+			sismosHeader = strings.Replace(sismosHeader, "scroll):", "scroll) [▼ Older sismos below]:", 1)
+		}
+	}
+	s.WriteString(sismosHeader)
+	fmt.Fprintf(&s, "  %-10s  %-8s  %-6s  %-8s  %-8s  %-45s\n", "Source", "Time", "Mag", "Depth", "Distance", "Location")
 	if len(m.Sismos) == 0 {
-		s += "  (No seismic events processed yet)\n"
+		s.WriteString("  (No seismic events processed yet)\n")
 	} else {
 		totalSismos := len(m.Sismos)
 		start := totalSismos - 1 - m.sismoScroll
@@ -85,45 +96,44 @@ func (m Model) View() string {
 				styledMag = magHighStyle.Render(magStr)
 			}
 
-			s += fmt.Sprintf("  %-10s  %-8s  %s  %-8.1f  %-8.1f  %-45s\n",
+			fmt.Fprintf(&s, "  %-10s  %-8s  %s  %-8.1f  %-8.1f  %-45s\n",
 				ev.Source, tStr, styledMag, ev.Depth, ev.Distance, truncate(ev.Location, 45))
 		}
-		if m.sismoScroll > 0 {
-			s = strings.Replace(s, "  LATEST SEISMIC EVENTS", "  LATEST SEISMIC EVENTS [▲ More recent sismos above]", 1)
-		}
-		if start-10 >= 0 {
-			s = strings.Replace(s, "scroll):", "scroll) [▼ Older sismos below]:", 1)
-		}
 	}
-	s += singleDivider
-	s += "  LATEST SYSTEM LOGS (Use Up/Down Arrows to scroll):\n"
-	if len(m.Logs) == 0 {
-		s += "  (No logs recorded yet)\n"
-	} else {
+	s.WriteString(singleDivider)
+
+	logsHeader := "  LATEST SYSTEM LOGS (Use Up/Down Arrows to scroll):\n"
+	var logStart, logEnd int
+	if len(m.Logs) > 0 {
 		totalLogs := len(m.Logs)
-		start := totalLogs - 10 - m.logScroll
-		if start < 0 {
-			start = 0
+		logStart = totalLogs - 10 - m.logScroll
+		if logStart < 0 {
+			logStart = 0
 		}
-		end := start + 10
-		if end > totalLogs {
-			end = totalLogs
+		logEnd = logStart + 10
+		if logEnd > totalLogs {
+			logEnd = totalLogs
 		}
-		for i := start; i < end; i++ {
-			s += fmt.Sprintf("  * %s\n", m.Logs[i])
+		if logStart > 0 {
+			logsHeader = strings.Replace(logsHeader, "  LATEST SYSTEM LOGS", "  LATEST SYSTEM LOGS [▲ More logs above]", 1)
 		}
-		if start > 0 {
-			s = strings.Replace(s, "  LATEST SYSTEM LOGS", "  LATEST SYSTEM LOGS [▲ More logs above]", 1)
-		}
-		if end < totalLogs {
-			s = strings.Replace(s, "scroll):", "scroll) [▼ More logs below]:", 1)
+		if logEnd < totalLogs {
+			logsHeader = strings.Replace(logsHeader, "scroll):", "scroll) [▼ More logs below]:", 1)
 		}
 	}
-	s += singleDivider
-	s += "  [q] Quit | [g] IA Gemini | [m] IA Gemma 4 | [t] Trigger Critical | [s] Trigger Swarm | [i] Trigger Instability | [p] Projections\n"
-	s += "  [Arrows] Up/Down: Scroll Logs | Left/Right: Scroll Sismos\n"
-	s += doubleDivider
-	return s
+	s.WriteString(logsHeader)
+	if len(m.Logs) == 0 {
+		s.WriteString("  (No logs recorded yet)\n")
+	} else {
+		for i := logStart; i < logEnd; i++ {
+			fmt.Fprintf(&s, "  * %s\n", m.Logs[i])
+		}
+	}
+	s.WriteString(singleDivider)
+	s.WriteString("  [q] Quit | [g] IA Gemini | [m] IA Gemma 4 | [t] Trigger Critical | [s] Trigger Swarm | [i] Trigger Instability | [p] Projections\n")
+	s.WriteString("  [Arrows] Up/Down: Scroll Logs | Left/Right: Scroll Sismos\n")
+	s.WriteString(doubleDivider)
+	return s.String()
 }
 
 func truncate(str string, length int) string {

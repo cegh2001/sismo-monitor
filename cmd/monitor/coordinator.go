@@ -241,6 +241,9 @@ func (c *Coordinator) EmitGapSnapshot(ctx context.Context, now time.Time) []aler
 }
 
 func (c *Coordinator) sendTui(msg tea.Msg) {
+	if c.tuiChan == nil {
+		return
+	}
 	select {
 	case c.tuiChan <- msg:
 	default:

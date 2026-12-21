@@ -258,6 +258,23 @@ func (g *GapAnalyzer) GetCellEvents(gridCell string, since time.Time) []Sismo {
 	return out
 }
 
+// GetSismosSnapshot returns an isolated copy of all stored seismic events.
+func (g *GapAnalyzer) GetSismosSnapshot() []Sismo {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	out := make([]Sismo, len(g.sismos))
+	copy(out, g.sismos)
+	return out
+}
+
+// Count returns the total number of seismic events currently tracked.
+func (g *GapAnalyzer) Count() int {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return len(g.sismos)
+}
+
 // isLockedAt evaluates lock state at time 't' without acquiring locks.
 func (g *GapAnalyzer) isLockedAt(gridCell string, t time.Time) bool {
 	cellSismos, found := g.cellSismosMap[gridCell]

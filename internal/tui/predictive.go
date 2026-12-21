@@ -85,23 +85,23 @@ func (m Model) hasNonGrayPhase() bool {
 }
 
 func (m Model) renderPredictiveView() string {
-	var s string
-	s += doubleDivider
-	s += titleStyle.Render("                            PROYECCIONES SISMOLÓGICAS Y ESTRÉS CORTICAL") + "\n"
-	s += doubleDivider
-	s += fmt.Sprintf("  ESTADO: Activo | API: 127.0.0.1:%s | EVENTOS LEÍDOS: %d\n", m.Port, len(m.HistoricalSismos))
-	s += singleDivider
-	s += "  ANÁLISIS DE FALLAS ACTIVAS (Boconó, San Sebastián, El Pilar):\n"
-	s += singleDivider
+	var s strings.Builder
+	s.WriteString(doubleDivider)
+	s.WriteString(titleStyle.Render("                            PROYECCIONES SISMOLÓGICAS Y ESTRÉS CORTICAL") + "\n")
+	s.WriteString(doubleDivider)
+	fmt.Fprintf(&s, "  ESTADO: Activo | API: 127.0.0.1:%s | EVENTOS LEÍDOS: %d\n", m.Port, m.historicalCount())
+	s.WriteString(singleDivider)
+	s.WriteString("  ANÁLISIS DE FALLAS ACTIVAS (Boconó, San Sebastián, El Pilar):\n")
+	s.WriteString(singleDivider)
 
-	s += fmt.Sprintf("  %-9s  %-8s  %-10s  %-35s  %-20s  %-20s\n",
+	fmt.Fprintf(&s, "  %-9s  %-8s  %-10s  %-35s  %-20s  %-20s\n",
 		headerStyle.Render("Fase"),
 		headerStyle.Render("Celda"),
 		headerStyle.Render("Sismos"),
 		headerStyle.Render("Estrés Cortical (Valor-b)"),
 		headerStyle.Render("Réplica Máx (Båth)"),
 		headerStyle.Render("Tasa Réplicas (Omori)"))
-	s += singleDivider
+	s.WriteString(singleDivider)
 
 	projections := m.Projections
 
@@ -140,7 +140,7 @@ func (m Model) renderPredictiveView() string {
 		}
 
 		totalDisplayed += len(displayList)
-		s += "\n  " + faultNameStyle.Render("▸ "+strings.ToUpper(fName)) + "\n"
+		s.WriteString("\n  " + faultNameStyle.Render("▸ "+strings.ToUpper(fName)) + "\n")
 
 		for _, p := range displayList {
 			var bValStr string
@@ -174,18 +174,18 @@ func (m Model) renderPredictiveView() string {
 			phase := m.phaseByCell(p.GridCell)
 			badge := renderPhaseBadge(phase)
 
-			s += fmt.Sprintf("  %s  %-8s  %-10d  %-35s  %-20s  %-20s\n",
+			fmt.Fprintf(&s, "  %s  %-8s  %-10d  %-35s  %-20s  %-20s\n",
 				badge, cellStyle.Render(p.GridCell), p.EventCount, bValStr, bathStr, omoriStr)
 		}
 	}
 
 	if totalDisplayed == 0 {
-		s += "  (No se detecta actividad acumulada suficiente en ninguna falla para análisis predictivo)\n\n"
+		s.WriteString("  (No se detecta actividad acumulada suficiente en ninguna falla para análisis predictivo)\n\n")
 	} else {
-		s += "\n"
+		s.WriteString("\n")
 	}
 
-	s += singleDivider
+	s.WriteString(singleDivider)
 
 	legendText := titleStyle.Render("¿CÓMO ENTENDER ESTA INFORMACIÓN SISMOLÓGICA?") + "\n\n" +
 		"• " + headerStyle.Render("Fase de celda (GapAnalyzer):") + " Estado del enjambre en el cuadrante, clasificado en 5 niveles.\n" +
@@ -202,10 +202,10 @@ func (m Model) renderPredictiveView() string {
 		"• " + headerStyle.Render("Ley de Båth:") + " Calcula la magnitud máxima esperada de una réplica en base al sismo principal del cuadrante.\n" +
 		"• " + headerStyle.Render("Ley de Omori:") + " Estima la cantidad de réplicas probables a ocurrir en las próximas 24 horas."
 
-	s += legendBoxStyle.Render(legendText) + "\n"
+	s.WriteString(legendBoxStyle.Render(legendText) + "\n")
 
-	s += singleDivider
-	s += "  [g] IA Gemini | [m] IA Gemma 4 | [p] Volver al panel de monitoreo | [q] Salir\n"
-	s += doubleDivider
-	return s
+	s.WriteString(singleDivider)
+	s.WriteString("  [g] IA Gemini | [m] IA Gemma 4 | [p] Volver al panel de monitoreo | [q] Salir\n")
+	s.WriteString(doubleDivider)
+	return s.String()
 }

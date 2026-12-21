@@ -20,6 +20,14 @@ import (
 	"sismo-monitor/internal/log"
 )
 
+var (
+	reFunvisisTR         = regexp.MustCompile(`(?si)<tr>(.*?)</tr>`)
+	reFunvisisTD         = regexp.MustCompile(`(?si)<td[^>]*>(.*?)</td>`)
+	reFunvisisTag        = regexp.MustCompile(`<[^>]*>`)
+	reFunvisisNonNumeric = regexp.MustCompile(`[^0-9.-]`)
+	reFunvisisFloat      = regexp.MustCompile(`\d+(\.\d+)?`)
+)
+
 // FunvisisScraper polls the Funvisis website, scraping and parsing recent seismic events.
 type FunvisisScraper struct {
 	url          string
@@ -112,7 +120,9 @@ func (s *FunvisisScraper) scrapeAndDispatch(ctx context.Context, out chan<- aler
 		return newEvents[i].Time.Before(newEvents[j].Time)
 	})
 
-	s.log("Funvisis scraper found %d events (%d new).", len(events), len(newEvents))
+	if len(newEvents) > 0 {
+		s.log("Funvisis scraper found %d events (%d new).", len(events), len(newEvents))
+	}
 	for _, e := range newEvents {
 		select {
 		case out <- e:
@@ -135,6 +145,7 @@ func (s *FunvisisScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("HTTP response code: %d", resp.StatusCode)
 	}
 
@@ -182,21 +193,14 @@ func (s *FunvisisScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
 func (s *FunvisisScraper) ParseHTML(html string) ([]alert.Sismo, error) {
 	var events []alert.Sismo
 
-	// Match <tr> elements
-	trReg := regexp.MustCompile(`(?si)<tr>(.*?)</tr>`)
-	// Match <td> elements
-	tdReg := regexp.MustCompile(`(?si)<td[^>]*>(.*?)</td>`)
-	// Match any html tags to clean them
-	tagReg := regexp.MustCompile(`<[^>]*>`)
-
-	rows := trReg.FindAllStringSubmatch(html, -1)
+	rows := reFunvisisTR.FindAllStringSubmatch(html, -1)
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("could not find tr elements in HTML")
 	}
 
 	for _, r := range rows {
 		cellContent := r[1]
-		cells := tdReg.FindAllStringSubmatch(cellContent, -1)
+		cells := reFunvisisTD.FindAllStringSubmatch(cellContent, -1)
 		
 		if len(cells) < 6 {
 			continue
@@ -204,7 +208,7 @@ func (s *FunvisisScraper) ParseHTML(html string) ([]alert.Sismo, error) {
 
 		var cols []string
 		for _, c := range cells {
-			txt := tagReg.ReplaceAllString(c[1], "")
+			txt := reFunvisisTag.ReplaceAllString(c[1], "")
 			txt = strings.TrimSpace(txt)
 			txt = strings.ReplaceAll(txt, "&nbsp;", " ")
 			cols = append(cols, txt)
@@ -248,7 +252,7 @@ func (s *FunvisisScraper) ParseHTMLFallback(html string) ([]alert.Sismo, error) 
 func (s *FunvisisScraper) parseRowData(dateStr, timeStr, latStr, lonStr, depthStr, magStr, locStr string) (alert.Sismo, error) {
 	clean := func(val string) string {
 		val = strings.ReplaceAll(val, ",", ".")
-		val = regexp.MustCompile(`[^0-9.-]`).ReplaceAllString(val, "")
+		val = reFunvisisNonNumeric.ReplaceAllString(val, "")
 		return val
 	}
 
@@ -266,7 +270,7 @@ func (s *FunvisisScraper) parseRowData(dateStr, timeStr, latStr, lonStr, depthSt
 
 	magClean := clean(magStr)
 	if magClean == "" {
-		m := regexp.MustCompile(`\d+(\.\d+)?`).FindString(magStr)
+		m := reFunvisisFloat.FindString(magStr)
 		if m != "" {
 			magClean = m
 		}

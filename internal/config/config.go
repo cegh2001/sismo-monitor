@@ -16,6 +16,7 @@ type Config struct {
 	GotifyAppToken    string
 	GeminiAPIKey      string
 	Port              string
+	Headless          bool
 	USGSRealtimeURL   string
 	USGSHistoricalURL string
 
@@ -119,6 +120,17 @@ func Load() *Config {
 		}
 	}
 
+	headless := false
+	headlessRaw := strings.TrimSpace(os.Getenv("HEADLESS"))
+	if headlessRaw == "" {
+		headlessRaw = strings.TrimSpace(os.Getenv("DAEMON_MODE"))
+	}
+	if headlessRaw != "" {
+		if parsed, err := strconv.ParseBool(headlessRaw); err == nil {
+			headless = parsed
+		}
+	}
+
 	return &Config{
 		PushoverAppToken:            os.Getenv("PUSHOVER_APP_TOKEN"),
 		PushoverUserKey:             os.Getenv("PUSHOVER_USER_KEY"),
@@ -127,6 +139,7 @@ func Load() *Config {
 		GotifyAppToken:             gotifyToken,
 		GeminiAPIKey:                os.Getenv("GEMINI_API_KEY"),
 		Port:                        port,
+		Headless:                    headless,
 		USGSRealtimeURL:             usgsRealtime,
 		USGSHistoricalURL:           usgsHistorical,
 		EMSCFastPathEnabled:         fastPathEnabled,

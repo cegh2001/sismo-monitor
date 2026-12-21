@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -21,17 +22,19 @@ const (
 
 // EMSCClient handles real-time ingestion from the EMSC WebSocket feed.
 type EMSCClient struct {
-	url            string
-	logger         func(string, ...interface{})
-	reconnectDelay time.Duration // Custom initial reconnect delay for testing
+	url               string
+	logger            func(string, ...interface{})
+	reconnectDelay    time.Duration // Custom initial reconnect delay for testing
+	minStableDuration time.Duration // Minimum connection uptime required to reset backoff
 }
 
 // NewEMSCClient creates a new EMSCClient.
 func NewEMSCClient(logger func(string, ...interface{})) *EMSCClient {
 	return &EMSCClient{
-		url:            "wss://www.seismicportal.eu/standing_order/websocket",
-		logger:         logger,
-		reconnectDelay: 0,
+		url:               "wss://www.seismicportal.eu/standing_order/websocket",
+		logger:            logger,
+		reconnectDelay:    0,
+		minStableDuration: 30 * time.Second,
 	}
 }
 
@@ -46,11 +49,16 @@ func NewEMSCClient(logger func(string, ...interface{})) *EMSCClient {
 // Passing `fastOut = nil` disables the fast-path dispatch (used when
 // EMSC_FASTPATH_ENABLED=false).
 func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut chan<- alert.Sismo) {
-	backoff := 1 * time.Second
+	initialBackoff := 1 * time.Second
 	if c.reconnectDelay > 0 {
-		backoff = c.reconnectDelay
+		initialBackoff = c.reconnectDelay
 	}
+	backoff := initialBackoff
 	maxBackoff := 60 * time.Second
+	minStable := c.minStableDuration
+	if minStable <= 0 {
+		minStable = 30 * time.Second
+	}
 
 	for {
 		select {
@@ -62,7 +70,7 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 
 		c.log("Connecting to EMSC WebSocket: %s", c.url)
 
-		dialer := websocket.DefaultDialer
+		dialer := *websocket.DefaultDialer
 		dialer.HandshakeTimeout = 10 * time.Second
 
 		conn, _, err := dialer.DialContext(ctx, c.url, nil)
@@ -77,8 +85,8 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 			continue
 		}
 
+		connectedAt := time.Now()
 		c.log("EMSC WebSocket connected successfully.")
-		backoff = 1 * time.Second // Reset backoff on success
 
 		// Configure deadlines and pong handler
 		conn.SetReadDeadline(time.Now().Add(readWait))
@@ -89,9 +97,12 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 
 		// Connection-specific context to stop the ping goroutine when the connection exits
 		connCtx, connCancel := context.WithCancel(ctx)
+		var connWG sync.WaitGroup
 
 		// Run ping worker goroutine
+		connWG.Add(1)
 		go func() {
+			defer connWG.Done()
 			ticker := time.NewTicker(pingPeriod)
 			defer ticker.Stop()
 			for {
@@ -109,7 +120,9 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 
 		// Run message reading loop
 		errChan := make(chan error, 1)
+		connWG.Add(1)
 		go func() {
+			defer connWG.Done()
 			defer connCancel()
 			defer conn.Close()
 			for {
@@ -156,10 +169,22 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 			c.log("Context cancelled. Closing EMSC connection.")
 			conn.Close()
 			connCancel()
+			connWG.Wait()
 			return
 		case err := <-errChan:
 			c.log("EMSC connection closed or failed: %v. Retrying...", err)
 			connCancel()
+			conn.Close()
+			connWG.Wait()
+			if time.Since(connectedAt) >= minStable {
+				backoff = initialBackoff
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = time.Duration(math.Min(float64(backoff*2), float64(maxBackoff)))
 		}
 	}
 }

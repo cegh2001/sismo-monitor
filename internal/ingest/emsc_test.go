@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,9 +73,9 @@ func TestEMSCReconnection(t *testing.T) {
 		CheckOrigin: func(r *http.Request) bool { return true },
 	}
 
-	connectionCount := 0
+	var connectionCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connectionCount++
+		connectionCount.Add(1)
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			t.Logf("Upgrade error: %v", err)
@@ -104,8 +105,48 @@ func TestEMSCReconnection(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 
-	if connectionCount < 2 {
-		t.Errorf("Expected at least 2 connection attempts, got %d", connectionCount)
+	if count := connectionCount.Load(); count < 2 {
+		t.Errorf("Expected at least 2 connection attempts, got %d", count)
+	}
+}
+
+func TestEMSCImmediateCloseAppliesExponentialBackoff(t *testing.T) {
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool { return true },
+	}
+
+	var connectionCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connectionCount.Add(1)
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		conn.Close()
+	}))
+	defer server.Close()
+
+	wsURL := strings.Replace(server.URL, "http://", "ws://", 1)
+
+	client := NewEMSCClient(nil)
+	client.url = wsURL
+	client.reconnectDelay = 30 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		client.Start(ctx, make(chan alert.Sismo, 10), nil)
+	}()
+
+	// With 30ms -> 60ms -> 120ms backoff on immediate disconnect, 150ms allows 2-4 attempts (not a spin-loop).
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	<-done
+
+	count := connectionCount.Load()
+	if count < 2 || count > 4 {
+		t.Errorf("Expected 2..4 connection attempts under backoff, got %d", count)
 	}
 }
 

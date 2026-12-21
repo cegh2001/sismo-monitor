@@ -1,6 +1,9 @@
 package ingest
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +148,90 @@ func TestFDSNClientParseXML(t *testing.T) {
 	// Check unique ID generation: fdsn-colombiasgc-sgc2026abc
 	if e.ID != "fdsn-colombiasgc-sgc2026abc" {
 		t.Errorf("Expected ID 'fdsn-colombiasgc-sgc2026abc', got %q", e.ID)
+	}
+}
+
+func TestFDSNClientWindowShrinksAfterBootstrap(t *testing.T) {
+	var startTimes []string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startTimes = append(startTimes, r.URL.Query().Get("starttime"))
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(testQuakeML))
+	}))
+	defer ts.Close()
+
+	client := NewFDSNClient("GEOFON (GFZ)", ts.URL, 60*time.Second, nil, nil)
+
+	beforeFirst := time.Now().UTC()
+	if _, err := client.Fetch(context.Background()); err != nil {
+		t.Fatalf("First Fetch failed: %v", err)
+	}
+	beforeSecond := time.Now().UTC()
+	if _, err := client.Fetch(context.Background()); err != nil {
+		t.Fatalf("Second Fetch failed: %v", err)
+	}
+
+	if len(startTimes) != 2 {
+		t.Fatalf("Expected 2 requests, got %d", len(startTimes))
+	}
+
+	firstStart, err := time.Parse("2006-01-02T15:04:05", startTimes[0])
+	if err != nil {
+		t.Fatalf("Parse first starttime %q: %v", startTimes[0], err)
+	}
+	secondStart, err := time.Parse("2006-01-02T15:04:05", startTimes[1])
+	if err != nil {
+		t.Fatalf("Parse second starttime %q: %v", startTimes[1], err)
+	}
+
+	firstAgo := beforeFirst.Sub(firstStart)
+	secondAgo := beforeSecond.Sub(secondStart)
+
+	if firstAgo < 23*time.Hour || firstAgo > 25*time.Hour {
+		t.Errorf("Expected initial starttime ~24h ago, got %v", firstAgo)
+	}
+	if secondAgo < 1*time.Hour || secondAgo > 3*time.Hour {
+		t.Errorf("Expected steady-state starttime ~2h ago, got %v", secondAgo)
+	}
+}
+
+func TestFDSNClientNotModified304(t *testing.T) {
+	var reqNum int
+	var seenIfModSince string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqNum++
+		if reqNum == 1 {
+			w.Header().Set("Last-Modified", "Tue, 02 Jan 2026 12:00:00 GMT")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(testQuakeML))
+			return
+		}
+		seenIfModSince = r.Header.Get("If-Modified-Since")
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	defer ts.Close()
+
+	client := NewFDSNClient("USGS FDSN", ts.URL, 60*time.Second, nil, nil)
+
+	events1, err := client.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("First Fetch failed: %v", err)
+	}
+	if len(events1) != 1 {
+		t.Fatalf("Expected 1 event on first fetch, got %d", len(events1))
+	}
+
+	events2, err := client.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Second Fetch (304) failed: %v", err)
+	}
+	if len(events2) != 0 {
+		t.Errorf("Expected 0 events on 304, got %d", len(events2))
+	}
+	if seenIfModSince != "Tue, 02 Jan 2026 12:00:00 GMT" {
+		t.Errorf("Expected If-Modified-Since header, got %q", seenIfModSince)
 	}
 }

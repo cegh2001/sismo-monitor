@@ -293,3 +293,21 @@ func TestCoordinatorLastMostRelevantEventEmpty(t *testing.T) {
 		t.Errorf("Expected zero-value Sismo for empty input, got ID=%s", best.ID)
 	}
 }
+
+func TestCoordinatorNilTuiChanHeadlessSafe(t *testing.T) {
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	events := []alert.Sismo{
+		{ID: "ms", Source: "USGS", Magnitude: 5.5, Time: now.Add(-2 * 24 * time.Hour), GridCell: "G_headless"},
+	}
+	ga := seedLockedCell(t, "G_headless", events, now)
+	notif := &stubNotifier{}
+	coord := NewCoordinator(ga, notif, nil, nil)
+
+	snap := coord.EmitGapSnapshot(context.Background(), now)
+	if len(snap) != 1 {
+		t.Fatalf("Expected 1 cell in snapshot, got %d", len(snap))
+	}
+	if notif.Count() != 1 {
+		t.Errorf("Expected 1 transition notification even with nil tuiChan, got %d", notif.Count())
+	}
+}

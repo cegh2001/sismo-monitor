@@ -217,7 +217,7 @@ func TestModelUpdate(t *testing.T) {
 		}
 	})
 
-	t.Run("MsgSismo updates cached projections", func(t *testing.T) {
+	t.Run("MsgSismo defers projections until entering ViewPredictive", func(t *testing.T) {
 		updateChan := make(chan tea.Msg, 10)
 		m := NewModel(updateChan, "8080")
 
@@ -228,7 +228,7 @@ func TestModelUpdate(t *testing.T) {
 			}
 		}
 
-		// Send MsgSismo with new cell
+		// Send MsgSismo with new cell while on ViewDashboard
 		testSismo := alert.Sismo{
 			ID:        "sismo-test-update",
 			Source:    "Simulation",
@@ -243,6 +243,16 @@ func TestModelUpdate(t *testing.T) {
 
 		res, _ := m.Update(MsgSismo(testSismo))
 		newModel := res.(Model)
+		if !newModel.projectionsDirty {
+			t.Error("Expected projectionsDirty=true after MsgSismo on ViewDashboard")
+		}
+
+		// Switch to ViewPredictive via 'p' to trigger lazy computation
+		res, _ = newModel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+		newModel = res.(Model)
+		if newModel.projectionsDirty {
+			t.Error("Expected projectionsDirty=false after switching to ViewPredictive")
+		}
 
 		// Assert that the new cell "G_test_cell" is now in Projections cache
 		found := false
@@ -256,7 +266,7 @@ func TestModelUpdate(t *testing.T) {
 		}
 
 		if !found {
-			t.Error("Expected m.Projections to contain the new cell G_test_cell after MsgSismo")
+			t.Error("Expected m.Projections to contain the new cell G_test_cell after switching to ViewPredictive")
 		} else {
 			if targetProj.EventCount != 1 {
 				t.Errorf("Expected EventCount 1 for test cell, got %d", targetProj.EventCount)
@@ -267,7 +277,7 @@ func TestModelUpdate(t *testing.T) {
 		}
 	})
 
-	t.Run("MsgSismo updates existing entry on duplicate ID and updates projections cache", func(t *testing.T) {
+	t.Run("MsgSismo updates existing entry on duplicate ID and refreshes projections in ViewPredictive", func(t *testing.T) {
 		updateChan := make(chan tea.Msg, 10)
 		m := NewModel(updateChan, "8080")
 
@@ -295,8 +305,10 @@ func TestModelUpdate(t *testing.T) {
 			GridCell:  "G_dup_cell",
 		}
 
-		// Inject original
+		// Inject original and switch to ViewPredictive
 		res, _ := m.Update(MsgSismo(s1))
+		m = res.(Model)
+		res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
 		m = res.(Model)
 
 		var projBefore alert.FaultProjection
@@ -315,7 +327,7 @@ func TestModelUpdate(t *testing.T) {
 			t.Errorf("Expected initial MainshockMag 5.0, got %.1f", projBefore.MainshockMag)
 		}
 
-		// Inject update
+		// Inject update while already in ViewPredictive (refreshes immediately)
 		res, _ = m.Update(MsgSismo(s1Update))
 		m = res.(Model)
 
@@ -735,5 +747,100 @@ func TestViewDualAnalysisOptions(t *testing.T) {
 				t.Errorf("Expected ViewGemma to highlight %q, got:\n%s", tc.wantActive, view)
 			}
 		})
+	}
+}
+
+type stubHistoricalSource struct {
+	sismos []alert.Sismo
+}
+
+func (s *stubHistoricalSource) GetSismosSnapshot() []alert.Sismo {
+	out := make([]alert.Sismo, len(s.sismos))
+	copy(out, s.sismos)
+	return out
+}
+
+func (s *stubHistoricalSource) Count() int {
+	return len(s.sismos)
+}
+
+func TestModelWithHistoricalSourceLazyAndNoDuplicate(t *testing.T) {
+	now := time.Now()
+	src := &stubHistoricalSource{
+		sismos: []alert.Sismo{
+			{ID: "h1", Magnitude: 3.1, Latitude: 10.2, Longitude: -70.5, Time: now.Add(-2 * time.Hour), GridCell: "G_shared"},
+			{ID: "h2", Magnitude: 4.6, Latitude: 10.2, Longitude: -70.5, Time: now.Add(-1 * time.Hour), GridCell: "G_shared"},
+		},
+	}
+
+	m := NewModel(make(chan tea.Msg, 10), "8080", WithHistoricalSource(src))
+
+	if len(m.HistoricalSismos) != 0 {
+		t.Fatalf("Expected HistoricalSismos to remain empty when HistoricalSource is set, got %d", len(m.HistoricalSismos))
+	}
+	if len(m.Projections) != 0 {
+		t.Fatalf("Expected Projections to be deferred on startup, got %d", len(m.Projections))
+	}
+	if !m.projectionsDirty {
+		t.Fatal("Expected projectionsDirty=true on startup")
+	}
+
+	// MsgSismo on ViewDashboard must NOT copy into HistoricalSismos or compute projections yet.
+	res, _ := m.Update(MsgSismo(alert.Sismo{ID: "h3", Magnitude: 3.5, Latitude: 10.2, Longitude: -70.5, Time: now, GridCell: "G_shared"}))
+	m = res.(Model)
+	if len(m.HistoricalSismos) != 0 {
+		t.Errorf("Expected HistoricalSismos to stay empty, got %d", len(m.HistoricalSismos))
+	}
+	if len(m.Projections) != 0 {
+		t.Errorf("Expected Projections to stay deferred on ViewDashboard, got %d", len(m.Projections))
+	}
+
+	// Pressing 'p' switches to ViewPredictive and computes projections from HistoricalSource.
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	m = res.(Model)
+	if m.currentView != ViewPredictive {
+		t.Fatalf("Expected ViewPredictive, got %v", m.currentView)
+	}
+	if m.projectionsDirty {
+		t.Error("Expected projectionsDirty=false after opening ViewPredictive")
+	}
+	if len(m.Projections) != 1 || m.Projections[0].GridCell != "G_shared" {
+		t.Fatalf("Expected G_shared projection from HistoricalSource, got %+v", m.Projections)
+	}
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "EVENTOS LEÍDOS: 2") {
+		t.Errorf("Expected EVENTOS LEÍDOS: 2 from HistoricalSource.Count(), got:\n%s", view)
+	}
+
+	// Live update while already on ViewPredictive refreshes immediately.
+	src.sismos = append(src.sismos, alert.Sismo{ID: "h3", Magnitude: 3.5, Latitude: 10.2, Longitude: -70.5, Time: now, GridCell: "G_shared"})
+	res, _ = m.Update(MsgSismo(src.sismos[2]))
+	m = res.(Model)
+	if m.projectionsDirty {
+		t.Error("Expected projectionsDirty=false when MsgSismo arrives in ViewPredictive")
+	}
+	if m.Projections[0].EventCount != 3 {
+		t.Errorf("Expected refreshed EventCount=3, got %d", m.Projections[0].EventCount)
+	}
+}
+
+func TestFallbackHistoricalSismosPrunedAfterTwoYears(t *testing.T) {
+	now := time.Now()
+	m := NewModel(make(chan tea.Msg, 10), "8080")
+	m.HistoricalSismos = []alert.Sismo{
+		{ID: "old-1", Magnitude: 3.0, Time: now.AddDate(-2, -1, 0), GridCell: "G_1_1"},
+		{ID: "recent-1", Magnitude: 3.2, Time: now.Add(-1 * time.Hour), GridCell: "G_1_1"},
+	}
+
+	res, _ := m.Update(MsgSismo(alert.Sismo{ID: "new-1", Magnitude: 3.4, Time: now, GridCell: "G_1_1"}))
+	m = res.(Model)
+
+	if len(m.HistoricalSismos) != 2 {
+		t.Fatalf("Expected 2 HistoricalSismos after pruning >2y event, got %d", len(m.HistoricalSismos))
+	}
+	for _, s := range m.HistoricalSismos {
+		if s.ID == "old-1" {
+			t.Error("Expected >2 year old event 'old-1' to be pruned")
+		}
 	}
 }

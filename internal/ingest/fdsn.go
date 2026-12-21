@@ -20,27 +20,33 @@ import (
 
 // FDSNClient handles ingestion from FDSN Web Service event query endpoints.
 type FDSNClient struct {
-	sourceName   string
-	baseURL      string
-	pollInterval time.Duration
-	client       *http.Client
-	logger       func(string, ...interface{})
-	errNotifier  func(error)
-	seenEvents   map[string]time.Time
-	mu           sync.Mutex
-	statsCount   int
+	sourceName    string
+	baseURL       string
+	pollInterval  time.Duration
+	initialWindow time.Duration
+	steadyWindow  time.Duration
+	client        *http.Client
+	logger        func(string, ...interface{})
+	errNotifier   func(error)
+	seenEvents    map[string]time.Time
+	mu            sync.Mutex
+	statsCount    int
+	bootstrapped  bool
+	lastModified  string
 }
 
 // NewFDSNClient creates a new FDSNClient.
 func NewFDSNClient(sourceName string, baseURL string, pollInterval time.Duration, logger func(string, ...interface{}), errNotifier func(error)) *FDSNClient {
 	return &FDSNClient{
-		sourceName:   sourceName,
-		baseURL:      baseURL,
-		pollInterval: pollInterval,
-		client:       &http.Client{Timeout: 15 * time.Second},
-		logger:       logger,
-		errNotifier:  errNotifier,
-		seenEvents:   make(map[string]time.Time),
+		sourceName:    sourceName,
+		baseURL:       baseURL,
+		pollInterval:  pollInterval,
+		initialWindow: 24 * time.Hour,
+		steadyWindow:  2 * time.Hour,
+		client:        &http.Client{Timeout: 15 * time.Second},
+		logger:        logger,
+		errNotifier:   errNotifier,
+		seenEvents:    make(map[string]time.Time),
 	}
 }
 
@@ -124,7 +130,9 @@ func (c *FDSNClient) fetchAndDispatch(ctx context.Context, out chan<- alert.Sism
 		return newEvents[i].Time.Before(newEvents[j].Time)
 	})
 
-	c.log("%s client found %d Venezuelan events (%d new).", c.sourceName, len(events), len(newEvents))
+	if len(newEvents) > 0 {
+		c.log("%s client found %d Venezuelan events (%d new).", c.sourceName, len(events), len(newEvents))
+	}
 	for _, e := range newEvents {
 		select {
 		case out <- e:
@@ -141,14 +149,28 @@ func (c *FDSNClient) Fetch(ctx context.Context) ([]alert.Sismo, error) {
 		return nil, fmt.Errorf("parsing URL: %w", err)
 	}
 
+	c.mu.Lock()
+	window := c.initialWindow
+	if window <= 0 {
+		window = 24 * time.Hour
+	}
+	if c.bootstrapped {
+		window = c.steadyWindow
+		if window <= 0 {
+			window = 2 * time.Hour
+		}
+	}
+	lastMod := c.lastModified
+	c.mu.Unlock()
+
 	q := u.Query()
 	q.Set("minlatitude", "5.0")
 	q.Set("maxlatitude", "13.0")
 	q.Set("minlongitude", "-73.0")
 	q.Set("maxlongitude", "-59.0")
-	
-	// Query events from the last 24 hours
-	startTime := time.Now().Add(-24 * time.Hour).UTC().Format("2006-01-02T15:04:05")
+
+	// Query 24h on initial bootstrap to recover after downtime, then shrink to steadyWindow.
+	startTime := time.Now().Add(-window).UTC().Format("2006-01-02T15:04:05")
 	q.Set("starttime", startTime)
 
 	u.RawQuery = q.Encode()
@@ -157,21 +179,45 @@ func (c *FDSNClient) Fetch(ctx context.Context) ([]alert.Sismo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
+	if lastMod != "" {
+		req.Header.Set("If-Modified-Since", lastMod)
+	}
+
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s failed: %w", u.String(), err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNoContent {
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		c.mu.Lock()
+		c.bootstrapped = true
+		if lm := resp.Header.Get("Last-Modified"); lm != "" {
+			c.lastModified = lm
+		}
+		c.mu.Unlock()
 		return nil, nil
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("HTTP response code: %d", resp.StatusCode)
 	}
 
-	return c.ParseXML(resp.Body)
+	events, err := c.ParseXML(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	c.bootstrapped = true
+	if lm := resp.Header.Get("Last-Modified"); lm != "" {
+		c.lastModified = lm
+	}
+	c.mu.Unlock()
+
+	return events, nil
 }
 
 // ParseXML parses QuakeML data from an io.Reader and maps it to alert.Sismo.

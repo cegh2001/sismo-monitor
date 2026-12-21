@@ -20,6 +20,8 @@ func clearFastPathEnv(t *testing.T) {
 		"PUSHOVER_APP_TOKEN",
 		"PUSHOVER_USER_KEY",
 		"GEMINI_API_KEY",
+		"HEADLESS",
+		"DAEMON_MODE",
 	}
 	for _, e := range envs {
 		_ = os.Unsetenv(e)
@@ -119,4 +121,42 @@ func TestFastPathInvalidRateLimitFallback(t *testing.T) {
 	if cfg.EMSCFastPathRateLimitSec != 10 {
 		t.Errorf("Expected invalid rate limit to fall back to 10, got %d", cfg.EMSCFastPathRateLimitSec)
 	}
+}
+
+func TestHeadlessConfig(t *testing.T) {
+	t.Run("defaults to false", func(t *testing.T) {
+		clearFastPathEnv(t)
+		cfg := Load()
+		if cfg.Headless {
+			t.Errorf("Expected Headless default false, got true")
+		}
+	})
+
+	t.Run("HEADLESS=true enables headless", func(t *testing.T) {
+		clearFastPathEnv(t)
+		t.Setenv("HEADLESS", "true")
+		cfg := Load()
+		if !cfg.Headless {
+			t.Errorf("Expected Headless true when HEADLESS=true")
+		}
+	})
+
+	t.Run("DAEMON_MODE=true fallback enables headless", func(t *testing.T) {
+		clearFastPathEnv(t)
+		t.Setenv("DAEMON_MODE", "true")
+		cfg := Load()
+		if !cfg.Headless {
+			t.Errorf("Expected Headless true when DAEMON_MODE=true")
+		}
+	})
+
+	t.Run("HEADLESS takes precedence over DAEMON_MODE", func(t *testing.T) {
+		clearFastPathEnv(t)
+		t.Setenv("HEADLESS", "false")
+		t.Setenv("DAEMON_MODE", "true")
+		cfg := Load()
+		if cfg.Headless {
+			t.Errorf("Expected Headless false when HEADLESS=false overrides DAEMON_MODE=true")
+		}
+	})
 }

@@ -79,12 +79,20 @@ const (
 	simCooldown = 2 * time.Second
 )
 
+// HistoricalSource provides read-only access to the shared historical event store.
+type HistoricalSource interface {
+	GetSismosSnapshot() []alert.Sismo
+	Count() int
+}
+
 // Model represents the state of the TUI dashboard.
 type Model struct {
 	updateChan          <-chan tea.Msg
+	histSource          HistoricalSource
 	Sismos              []alert.Sismo
 	HistoricalSismos    []alert.Sismo
 	Projections         []alert.FaultProjection // Cached projections
+	projectionsDirty    bool
 	GapState            []alert.CellPhase       // Per-cell phase snapshot (RED/ORANGE/YELLOW/GRAY/GREEN)
 	GemmaReports        []alert.SynthesisResponse // LLM narrative reports from Gemma 4
 	Logs                []string

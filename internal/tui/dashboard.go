@@ -19,18 +19,22 @@ func tickGemmaSpinner() tea.Cmd {
 	})
 }
 
-// NewModel initializes the Bubbletea model.
-func NewModel(updateChan <-chan tea.Msg, port string) Model {
-	histSismos, _ := alert.LoadHistoricalSismos("data/sismos_historicos.json")
-	if histSismos == nil {
-		histSismos = make([]alert.Sismo, 0)
+// ModelOption configures optional behavior when creating a TUI Model.
+type ModelOption func(*Model)
+
+// WithHistoricalSource shares an external historical event store with the TUI
+// so the model avoids duplicating historical events in memory.
+func WithHistoricalSource(src HistoricalSource) ModelOption {
+	return func(m *Model) {
+		m.histSource = src
 	}
-	projections := alert.ComputeProjections(histSismos, time.Now())
-	return Model{
+}
+
+// NewModel initializes the Bubbletea model.
+func NewModel(updateChan <-chan tea.Msg, port string, opts ...ModelOption) Model {
+	m := Model{
 		updateChan:       updateChan,
 		Sismos:           make([]alert.Sismo, 0),
-		HistoricalSismos: histSismos,
-		Projections:      projections,
 		Logs:             make([]string, 0),
 		Port:             port,
 		statusMsg:        "Ready",
@@ -43,6 +47,72 @@ func NewModel(updateChan <-chan tea.Msg, port string) Model {
 		startTime:        time.Now(),
 		gemmaEngine:      "gemini",
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&m)
+		}
+	}
+
+	if m.histSource != nil {
+		// Projections are computed lazily when entering ViewPredictive.
+		m.projectionsDirty = true
+		return m
+	}
+
+	histSismos, _ := alert.LoadHistoricalSismos("data/sismos_historicos.json")
+	if histSismos == nil {
+		histSismos = make([]alert.Sismo, 0)
+	} else {
+		histSismos = pruneHistoricalSismos(histSismos, time.Now())
+	}
+	m.HistoricalSismos = histSismos
+	if len(histSismos) > 0 {
+		m.Projections = alert.ComputeProjections(histSismos, time.Now())
+	}
+	return m
+}
+
+func (m *Model) refreshProjections(now time.Time) {
+	if m.histSource != nil {
+		snapshot := m.histSource.GetSismosSnapshot()
+		m.Projections = alert.ComputeProjections(snapshot, now)
+	} else {
+		m.Projections = alert.ComputeProjections(m.HistoricalSismos, now)
+	}
+	m.projectionsDirty = false
+}
+
+func (m Model) historicalCount() int {
+	if m.histSource != nil {
+		return m.histSource.Count()
+	}
+	return len(m.HistoricalSismos)
+}
+
+func pruneHistoricalSismos(sismos []alert.Sismo, now time.Time) []alert.Sismo {
+	if len(sismos) == 0 {
+		return sismos
+	}
+	cutoff := now.AddDate(-2, 0, 0)
+	n := 0
+	for _, s := range sismos {
+		// Keep zero-time entries used by synthetic unit test fixtures.
+		if s.Time.IsZero() || s.Time.After(cutoff) {
+			sismos[n] = s
+			n++
+		}
+	}
+	return sismos[:n]
+}
+
+func (m Model) openPredictiveView() (Model, tea.Cmd) {
+	m.currentView = ViewPredictive
+	m.predictiveScroll = 0
+	if m.projectionsDirty {
+		m.refreshProjections(time.Now())
+	}
+	m.statusMsg = "Switched to Projections & Crustal Stress Monitor"
+	return m, nil
 }
 
 // Init starts listening to the updates channel.
@@ -79,10 +149,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.statusMsg = "Switched to Main Dashboard"
 				return m, nil
 			case "p":
-				m.currentView = ViewPredictive
-				m.predictiveScroll = 0
-				m.statusMsg = "Switched to Projections & Crustal Stress Monitor"
-				return m, nil
+				return m.openPredictiveView()
 			case "g", "1":
 				return m.startAnalysis("gemini")
 			case "m", "2":
@@ -217,10 +284,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "m":
 			return m.openAnalysisView("gemma")
 		case "p":
-			m.currentView = ViewPredictive
-			m.predictiveScroll = 0
-			m.statusMsg = "Switched to Projections & Crustal Stress Monitor"
-			return m, nil
+			return m.openPredictiveView()
 		case "up":
 			if len(m.Logs) > 10 {
 				m.logScroll++
@@ -297,48 +361,70 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, SubscribeToUpdates(m.updateChan)
 
 	case MsgSismo:
+		incoming := alert.Sismo(msg)
 		found := false
 		for i, existing := range m.Sismos {
-			if existing.ID == msg.ID {
-				m.Sismos[i] = alert.Sismo(msg)
+			if existing.ID == incoming.ID {
+				m.Sismos[i] = incoming
 				found = true
 				break
 			}
 		}
+		needsSort := found
 		if !found {
-			m.Sismos = append(m.Sismos, alert.Sismo(msg))
+			if n := len(m.Sismos); n > 0 && incoming.Time.Before(m.Sismos[n-1].Time) {
+				needsSort = true
+			}
+			m.Sismos = append(m.Sismos, incoming)
 		}
-		sort.Slice(m.Sismos, func(i, j int) bool {
-			return m.Sismos[i].Time.Before(m.Sismos[j].Time)
-		})
+		if needsSort {
+			sort.Slice(m.Sismos, func(i, j int) bool {
+				return m.Sismos[i].Time.Before(m.Sismos[j].Time)
+			})
+		}
 		if len(m.Sismos) > 50 {
-			m.Sismos = m.Sismos[1:]
+			m.Sismos = m.Sismos[len(m.Sismos)-50:]
 		}
 		if m.sismoScroll > 0 {
 			m.sismoScroll++
 			if m.sismoScroll > len(m.Sismos)-10 {
 				m.sismoScroll = len(m.Sismos) - 10
 			}
-		}
-
-		// Update HistoricalSismos
-		foundHist := false
-		for i, existing := range m.HistoricalSismos {
-			if existing.ID == msg.ID {
-				m.HistoricalSismos[i] = alert.Sismo(msg)
-				foundHist = true
-				break
+			if m.sismoScroll < 0 {
+				m.sismoScroll = 0
 			}
 		}
-		if !foundHist {
-			m.HistoricalSismos = append(m.HistoricalSismos, alert.Sismo(msg))
-		}
-		sort.Slice(m.HistoricalSismos, func(i, j int) bool {
-			return m.HistoricalSismos[i].Time.Before(m.HistoricalSismos[j].Time)
-		})
 
-		// Update projections cache
-		m.Projections = alert.ComputeProjections(m.HistoricalSismos, time.Now())
+		// Update fallback HistoricalSismos only when no shared store is configured.
+		if m.histSource == nil {
+			foundHist := false
+			for i, existing := range m.HistoricalSismos {
+				if existing.ID == incoming.ID {
+					m.HistoricalSismos[i] = incoming
+					foundHist = true
+					break
+				}
+			}
+			histNeedsSort := foundHist
+			if !foundHist {
+				if n := len(m.HistoricalSismos); n > 0 && incoming.Time.Before(m.HistoricalSismos[n-1].Time) {
+					histNeedsSort = true
+				}
+				m.HistoricalSismos = append(m.HistoricalSismos, incoming)
+			}
+			if histNeedsSort {
+				sort.Slice(m.HistoricalSismos, func(i, j int) bool {
+					return m.HistoricalSismos[i].Time.Before(m.HistoricalSismos[j].Time)
+				})
+			}
+			m.HistoricalSismos = pruneHistoricalSismos(m.HistoricalSismos, time.Now())
+		}
+
+		if m.currentView == ViewPredictive {
+			m.refreshProjections(time.Now())
+		} else {
+			m.projectionsDirty = true
+		}
 
 		return m, SubscribeToUpdates(m.updateChan)
 

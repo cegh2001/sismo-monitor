@@ -445,3 +445,30 @@ func TestGapAnalyzerDepthFiltering(t *testing.T) {
 	}
 }
 
+func TestGapAnalyzerSnapshotAndCount(t *testing.T) {
+	tmpDir := t.TempDir()
+	analyzer := NewGapAnalyzer(filepath.Join(tmpDir, "snapshot_test.json"))
+	now := time.Now()
+
+	analyzer.SetSismos([]Sismo{
+		{ID: "s1", Magnitude: 3.1, Time: now.Add(-2 * time.Hour), GridCell: "G_1_1"},
+		{ID: "s2", Magnitude: 3.4, Time: now.Add(-1 * time.Hour), GridCell: "G_1_1"},
+	})
+
+	if got := analyzer.Count(); got != 2 {
+		t.Fatalf("Expected Count() = 2, got %d", got)
+	}
+
+	snap := analyzer.GetSismosSnapshot()
+	if len(snap) != 2 {
+		t.Fatalf("Expected snapshot len 2, got %d", len(snap))
+	}
+
+	// Mutating snapshot must not affect analyzer internals.
+	snap[0].ID = "mutated"
+	snap2 := analyzer.GetSismosSnapshot()
+	if snap2[0].ID != "s1" {
+		t.Errorf("Expected internal ID 's1' preserved, got %q", snap2[0].ID)
+	}
+}
+

@@ -65,16 +65,27 @@ func (s *SimulationServer) Start(ctx context.Context) error {
 		Handler: mux,
 	}
 
+	listenDone := make(chan struct{})
+	shutdownDone := make(chan struct{})
+
 	go func() {
-		<-ctx.Done()
-		s.log("Simulation HTTP server shutting down...")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		server.Shutdown(shutdownCtx)
+		defer close(shutdownDone)
+		select {
+		case <-ctx.Done():
+			s.log("Simulation HTTP server shutting down...")
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = server.Shutdown(shutdownCtx)
+		case <-listenDone:
+		}
 	}()
 
 	s.log("Simulation HTTP server started on port %s", s.port)
-	if err := server.ListenAndServe(); err != http.ErrServerClosed {
+	err := server.ListenAndServe()
+	close(listenDone)
+	<-shutdownDone
+
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

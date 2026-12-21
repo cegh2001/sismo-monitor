@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,18 +22,41 @@ import (
 )
 
 func main() {
+	headlessFlag := flag.Bool("headless", false, "Run as a headless background daemon without TUI")
+	daemonFlag := flag.Bool("daemon", false, "Alias for --headless")
+	flag.Parse()
+
 	// Load configuration
 	cfg := config.Load()
+	headless := *headlessFlag || *daemonFlag || cfg.Headless
 
-	// Parent context for all background goroutines
-	ctx, cancel := context.WithCancel(context.Background())
+	// Parent signal-aware context for all background goroutines
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
 
-	// Channel to send updates (sismos, logs, stats) to the TUI
-	tuiChan := make(chan tea.Msg, 1000)
+	var wg sync.WaitGroup
+	spawn := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
 
-	// Thread-safe logging function mapping to TUI logs
+	var tuiChan chan tea.Msg
+	if !headless {
+		// Channel to send updates (sismos, logs, stats) to the TUI
+		tuiChan = make(chan tea.Msg, 1000)
+	}
+
+	// Thread-safe logging function mapping to stdout/stderr in headless mode or TUI logs
 	tuiLog := func(format string, args ...interface{}) {
+		if headless {
+			log.Printf(format, args...)
+			return
+		}
 		msg := fmt.Sprintf(format, args...)
 		select {
 		case tuiChan <- tui.MsgLog(msg):
@@ -37,7 +64,7 @@ func main() {
 		}
 	}
 
-	tuiLog("System initializing...")
+	tuiLog("System initializing (mode: %s)...", map[bool]string{true: "headless", false: "tui"}[headless])
 
 	// Internal sismo channel for workers to push to the coordinator
 	eventChan := make(chan alert.Sismo, 200)
@@ -69,14 +96,14 @@ func main() {
 
 	// Initialize Deduplicator
 	deduplicator := alert.NewDeduplicator(120*time.Second, 50.0)
-	go deduplicator.StartCleanup(ctx)
+	spawn(func() { deduplicator.StartCleanup(ctx) })
 
 	// Start rate-limited notification loop
-	go notifier.Start(ctx)
+	spawn(func() { notifier.Start(ctx) })
 
 	// Initialize Gap Analyzer
 	gapAnalyzer := alert.NewGapAnalyzer("data/sismos_historicos.json")
-	go gapAnalyzer.StartWriter(ctx)
+	spawn(func() { gapAnalyzer.StartWriter(ctx) })
 	if err := gapAnalyzer.Load(); err != nil {
 		tuiLog("Failed to load historical gaps database: %v", err)
 	}
@@ -88,7 +115,7 @@ func main() {
 	if err := coordStateStore.Load(); err != nil {
 		tuiLog("Failed to load coordinator state: %v", err)
 	}
-	go func() {
+	spawn(func() {
 		// Prune old notification keys every hour (keep 30 days)
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
@@ -102,7 +129,7 @@ func main() {
 				}
 			}
 		}
-	}()
+	})
 
 	// Seed historical database if empty
 	histWorker := ingest.NewUSGSHistoricalWorker(cfg.USGSHistoricalURL, tuiLog)
@@ -142,13 +169,13 @@ func main() {
 			notifier,
 			tuiLog,
 		)
-		go fp.Start(ctx, fastOut)
+		spawn(func() { fp.Start(ctx, fastOut) })
 		tuiLog("Fast-path early warning ENABLED (mag>=%.1f, cooldown=%ds, family-locs=%d)",
 			cfg.EMSCFastPathMagThreshold, cfg.EMSCFastPathRateLimitSec, len(familyLocs))
-		go emscClient.Start(ctx, eventChan, fastOut)
+		spawn(func() { emscClient.Start(ctx, eventChan, fastOut) })
 	} else {
 		tuiLog("Fast-path early warning DISABLED (EMSC_FASTPATH_ENABLED=false)")
-		go emscClient.Start(ctx, eventChan, nil)
+		spawn(func() { emscClient.Start(ctx, eventChan, nil) })
 	}
 
 	// Start Funvisis HTML scraper polling loop
@@ -156,43 +183,43 @@ func main() {
 		tuiLog("Funvisis scraper warning: %v", err)
 	}
 	funvisisScraper := ingest.NewFunvisisScraper(tuiLog, funvisisErrHandler)
-	go funvisisScraper.Start(ctx, eventChan)
+	spawn(func() { funvisisScraper.Start(ctx, eventChan) })
 
 	// Start SGC Colombia headless browser scraper (chromedp)
 	sgcScraper := ingest.NewSGCScraper(tuiLog)
-	go sgcScraper.Start(ctx, eventChan)
+	spawn(func() { sgcScraper.Start(ctx, eventChan) })
 
 	// Start USGS real-time client
 	usgsClient := ingest.NewUSGSClient(cfg.USGSRealtimeURL, tuiLog, func(err error) {
 		tuiLog("USGS client warning: %v", err)
 	})
-	go usgsClient.Start(ctx, eventChan)
+	spawn(func() { usgsClient.Start(ctx, eventChan) })
 
 	// Start Brasil (RSBR) FDSN client
-	rsbrClient := ingest.NewFDSNClient("Brasil (RSBR)", "http://www.moho.iag.usp.br/fdsnws/event/1/query", 60*time.Second, tuiLog, func(err error) {
+	rsbrClient := ingest.NewFDSNClient("Brasil (RSBR)", "http://www.moho.iag.usp.br/fdsnws/event/1/query", 180*time.Second, tuiLog, func(err error) {
 		tuiLog("RSBR client warning: %v", err)
 	})
-	go rsbrClient.Start(ctx, eventChan)
+	spawn(func() { rsbrClient.Start(ctx, eventChan) })
 
 	// Start GEOFON (GFZ Potsdam) FDSN client — global, near-real-time
-	geofonClient := ingest.NewFDSNClient("GEOFON (GFZ)", "https://geofon.gfz-potsdam.de/fdsnws/event/1/query", 60*time.Second, tuiLog, func(err error) {
+	geofonClient := ingest.NewFDSNClient("GEOFON (GFZ)", "https://geofon.gfz-potsdam.de/fdsnws/event/1/query", 120*time.Second, tuiLog, func(err error) {
 		tuiLog("GEOFON client warning: %v", err)
 	})
-	go geofonClient.Start(ctx, eventChan)
+	spawn(func() { geofonClient.Start(ctx, eventChan) })
 
 	// Start USGS FDSN regional client (replaces decommissioned SGC + IRIS endpoints)
-	usgsFDSNClient := ingest.NewFDSNClient("USGS FDSN", "https://earthquake.usgs.gov/fdsnws/event/1/query", 60*time.Second, tuiLog, func(err error) {
+	usgsFDSNClient := ingest.NewFDSNClient("USGS FDSN", "https://earthquake.usgs.gov/fdsnws/event/1/query", 180*time.Second, tuiLog, func(err error) {
 		tuiLog("USGS FDSN client warning: %v", err)
 	})
-	go usgsFDSNClient.Start(ctx, eventChan)
+	spawn(func() { usgsFDSNClient.Start(ctx, eventChan) })
 
 	// Start HTTP API Simulation server
 	simServer := api.NewSimulationServer(cfg.Port, eventChan, gapAnalyzer, tuiLog)
-	go func() {
+	spawn(func() {
 		if err := simServer.Start(ctx); err != nil {
 			tuiLog("Simulation HTTP server failed: %v", err)
 		}
-	}()
+	})
 
 	// Statistics state
 	stats := tui.MsgStats{}
@@ -216,7 +243,7 @@ func main() {
 	})
 
 	// Coordinator processing loop
-	go func() {
+	spawn(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -284,9 +311,11 @@ func main() {
 				gapCoord.EmitGapSnapshot(ctx, time.Now())
 
 				// 4. Update TUI events list
-				select {
-				case tuiChan <- tui.MsgSismo(fused):
-				default:
+				if tuiChan != nil {
+					select {
+					case tuiChan <- tui.MsgSismo(fused):
+					default:
+					}
 				}
 
 				if !isUpdate {
@@ -317,23 +346,52 @@ func main() {
 				}
 
 				// 7. Update TUI stats panel
-				select {
-				case tuiChan <- stats:
-				default:
+				if tuiChan != nil {
+					select {
+					case tuiChan <- stats:
+					default:
+					}
 				}
 			}
 		}
-	}()
+	})
 
-	tuiLog("System running. Press 't' to inject critical alert, 's' to inject swarm.")
-
-	// Start Bubbletea program (takes over terminal)
-	p := tea.NewProgram(tui.NewModel(tuiChan, cfg.Port), tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
-		log.Fatalf("Error running TUI dashboard: %v", err)
+	if headless {
+		tuiLog("Headless daemon mode active (API: 127.0.0.1:%s). Waiting for termination signal...", cfg.Port)
+		<-ctx.Done()
+	} else {
+		tuiLog("System running. Press 't' to inject critical alert, 's' to inject swarm.")
+		p := tea.NewProgram(tui.NewModel(tuiChan, cfg.Port, tui.WithHistoricalSource(gapAnalyzer)), tea.WithAltScreen())
+		tuiDone := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				p.Quit()
+			case <-tuiDone:
+			}
+		}()
+		if _, err := p.Run(); err != nil {
+			close(tuiDone)
+			cancel()
+			log.Fatalf("Error running TUI dashboard: %v", err)
+		}
+		close(tuiDone)
 	}
 
-	// Shutdown other goroutines when TUI exits
+	// Shutdown other goroutines and wait up to 10s for clean flush/exit.
+	log.Println("System shutting down...")
 	cancel()
-	tuiLog("System shutting down...")
+
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+
+	select {
+	case <-waitDone:
+		log.Println("Graceful shutdown complete.")
+	case <-time.After(10 * time.Second):
+		log.Println("Graceful shutdown timed out after 10s; forcing exit.")
+	}
 }
