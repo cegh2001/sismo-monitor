@@ -72,7 +72,7 @@ func (m Model) View() string {
 		}
 	}
 	s.WriteString(sismosHeader)
-	fmt.Fprintf(&s, "  %-10s  %-8s  %-6s  %-11s  %-12s  %-45s\n", "Source", "Time", "Mag", "Depth (km)", "Distance (km)", "Location")
+	fmt.Fprintf(&s, "  %-10s  %-8s  %-6s  %-11s  %-14s  %-45s\n", "Source", "Time", "Mag", "Depth (km)", "Distance (km)", "Location")
 	if len(m.Sismos) == 0 {
 		s.WriteString("  (No seismic events processed yet)\n")
 	} else {
@@ -96,7 +96,7 @@ func (m Model) View() string {
 				styledMag = magHighStyle.Render(magStr)
 			}
 
-			fmt.Fprintf(&s, "  %-10s  %-8s  %s  %-8.1f  %-8.1f  %-45s\n",
+			fmt.Fprintf(&s, "  %-10s  %-8s  %s  %-11.1f  %-14.1f  %-45s\n",
 				ev.Source, tStr, styledMag, ev.Depth, ev.Distance, truncate(ev.Location, 45))
 		}
 	}

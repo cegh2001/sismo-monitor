@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -373,6 +374,49 @@ func TestViewDashboard(t *testing.T) {
 	}
 	if !strings.Contains(view, "[q] Quit") {
 		t.Error("Dashboard view should show quit shortcut")
+	}
+}
+
+func TestSeismicEventColumnsAlignWithHeaders(t *testing.T) {
+	updateChan := make(chan tea.Msg, 10)
+	m := NewModel(updateChan, "8080")
+	m.Sismos = []alert.Sismo{{
+		Source:    "SGC",
+		Time:      time.Date(2026, 12, 20, 22, 47, 0, 0, time.UTC),
+		Magnitude: 4.2,
+		Depth:     125.6,
+		Distance:  848.1,
+		Location:  "Test location",
+	}}
+
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	view := ansi.ReplaceAllString(m.View(), "")
+
+	var headerLine, dataLine string
+	for _, line := range strings.Split(view, "\n") {
+		if strings.Contains(line, "Depth (km)") && strings.Contains(line, "Distance (km)") {
+			headerLine = line
+		}
+		if strings.Contains(line, "125.6") && strings.Contains(line, "848.1") {
+			dataLine = line
+		}
+	}
+	if headerLine == "" || dataLine == "" {
+		t.Fatalf("Could not find header and data rows")
+	}
+
+	for _, column := range []struct {
+		header string
+		data   string
+	}{
+		{header: "Depth (km)", data: "125.6"},
+		{header: "Distance (km)", data: "848.1"},
+	} {
+		headerIndex := strings.Index(headerLine, column.header)
+		dataIndex := strings.Index(dataLine, column.data)
+		if headerIndex != dataIndex {
+			t.Errorf("%s starts at column %d but header starts at %d", column.data, dataIndex, headerIndex)
+		}
 	}
 }
 
