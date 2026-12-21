@@ -83,7 +83,7 @@ func (q *SwarmQueue) AddAndCheck(s Sismo) bool {
 func (q *SwarmQueue) GetEvents() []Sismo {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	
+
 	res := make([]Sismo, len(q.events))
 	copy(res, q.events)
 	return res

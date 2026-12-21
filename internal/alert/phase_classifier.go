@@ -34,7 +34,7 @@ const (
 type CellPhase struct {
 	GridCell      string
 	Phase         SwarmPhase
-	Decayed       bool      // true when PhaseReplicas 7-14d since mainshock
+	Decayed       bool // true when PhaseReplicas 7-14d since mainshock
 	MainshockMag  float64
 	MainshockTime time.Time
 }

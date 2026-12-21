@@ -22,8 +22,8 @@ var (
 			Bold(true)
 
 	gcGeneratingStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#EAB308")).
-			Bold(true)
+				Foreground(lipgloss.Color("#EAB308")).
+				Bold(true)
 
 	gcErrorStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#EF4444")).
@@ -237,7 +237,7 @@ func (m Model) renderGemmaView() string {
 		}
 
 		s += fmt.Sprintf("\n  %s\n", lipgloss.NewStyle().Foreground(lipgloss.Color("#A855F7")).Bold(true).Render(scrollIndicator))
-		s += gcReportBoxStyle.Width(m.termWidth - 4).Render(bodyContent) + "\n"
+		s += gcReportBoxStyle.Width(m.termWidth-4).Render(bodyContent) + "\n"
 
 		// Grounding Citations
 		if len(rep.Citations) > 0 {

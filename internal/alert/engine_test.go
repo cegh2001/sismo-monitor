@@ -92,7 +92,7 @@ func TestSwarmQueue(t *testing.T) {
 
 	sNew := Sismo{ID: "new", Distance: 50.0, Magnitude: 3.5, Time: now}
 	q2.AddAndCheck(sNew)
-	
+
 	events := q2.GetEvents()
 	if len(events) != 1 || events[0].ID != "new" {
 		t.Errorf("Pruning failed: expected only 1 active event ('new'), got %d", len(events))

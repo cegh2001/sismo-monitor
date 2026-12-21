@@ -93,7 +93,7 @@ type Model struct {
 	HistoricalSismos    []alert.Sismo
 	Projections         []alert.FaultProjection // Cached projections
 	projectionsDirty    bool
-	GapState            []alert.CellPhase       // Per-cell phase snapshot (RED/ORANGE/YELLOW/GRAY/GREEN)
+	GapState            []alert.CellPhase         // Per-cell phase snapshot (RED/ORANGE/YELLOW/GRAY/GREEN)
 	GemmaReports        []alert.SynthesisResponse // LLM narrative reports from Gemma 4
 	Logs                []string
 	Stats               MsgStats

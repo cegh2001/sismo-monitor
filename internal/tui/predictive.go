@@ -10,21 +10,21 @@ import (
 
 // Predictive Monitor Premium Styles
 var (
-	titleStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFCC00")).Bold(true)
-	headerStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#8E8E93")).Bold(true)
-	faultNameStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#0A84FF")).Bold(true)
-	cellStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("#E5E5EA"))
-	stressHighStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF3B30")).Bold(true) // Red
-	stressNormalStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#30D158"))          // Green
-	stressLowStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#0A84FF"))            // Blue
-	stressNDStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#8E8E93"))            // Gray
-	bathMagStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9F0A")).Bold(true) // Orange
-	omoriRateStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#BF5AF2"))            // Purple
-	legendBoxStyle   = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#3A3A3C")).
-			Padding(1, 2).
-			Width(95)
+	titleStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFCC00")).Bold(true)
+	headerStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("#8E8E93")).Bold(true)
+	faultNameStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#0A84FF")).Bold(true)
+	cellStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("#E5E5EA"))
+	stressHighStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF3B30")).Bold(true) // Red
+	stressNormalStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#30D158"))            // Green
+	stressLowStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#0A84FF"))            // Blue
+	stressNDStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#8E8E93"))            // Gray
+	bathMagStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9F0A")).Bold(true) // Orange
+	omoriRateStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#BF5AF2"))            // Purple
+	legendBoxStyle    = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(lipgloss.Color("#3A3A3C")).
+				Padding(1, 2).
+				Width(95)
 
 	// Phase badge styles — colors are the spec-mandated hex codes (§3).
 	// Each style is a small text-only badge rendered as a 9-char fixed-width cell.
