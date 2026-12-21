@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -21,9 +22,9 @@ type Config struct {
 	USGSHistoricalURL string
 
 	// EMSC Fast-Path Early Warning fields
-	EMSCFastPathEnabled        bool
-	EMSCFastPathMagThreshold   float64
-	EMSCFastPathRateLimitSec   int
+	EMSCFastPathEnabled         bool
+	EMSCFastPathMagThreshold    float64
+	EMSCFastPathRateLimitSec    int
 	EMSCFastPathFamilyLocations []string
 }
 
@@ -33,7 +34,11 @@ func loadDotEnv() {
 	if err != nil {
 		return // Silently skip if file does not exist
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close .env file: %v\n", err)
+		}
+	}()
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -51,7 +56,9 @@ func loadDotEnv() {
 		// Strip surrounding quotes
 		val = strings.Trim(val, `"'`)
 
-		os.Setenv(key, val)
+		if err := os.Setenv(key, val); err != nil {
+			fmt.Fprintf(os.Stderr, "set environment variable %s: %v\n", key, err)
+		}
 	}
 }
 
@@ -134,9 +141,9 @@ func Load() *Config {
 	return &Config{
 		PushoverAppToken:            os.Getenv("PUSHOVER_APP_TOKEN"),
 		PushoverUserKey:             os.Getenv("PUSHOVER_USER_KEY"),
-		AlertProvider:              alertProvider,
-		GotifyURL:                  gotifyURL,
-		GotifyAppToken:             gotifyToken,
+		AlertProvider:               alertProvider,
+		GotifyURL:                   gotifyURL,
+		GotifyAppToken:              gotifyToken,
 		GeminiAPIKey:                os.Getenv("GEMINI_API_KEY"),
 		Port:                        port,
 		Headless:                    headless,

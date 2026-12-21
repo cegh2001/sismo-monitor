@@ -152,8 +152,9 @@ func (s *NotifiedStore) prune() {
 		}
 	}
 	s.mu.Unlock()
-	// Best-effort persist after pruning; ignore error (logged by caller if needed).
-	_ = s.Save()
+	if err := s.Save(); err != nil {
+		fmt.Fprintf(os.Stderr, "persist notified store after pruning: %v\n", err)
+	}
 }
 
 // Len returns the number of entries currently in the store (for testing).

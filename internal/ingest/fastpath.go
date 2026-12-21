@@ -161,12 +161,12 @@ func (fp *FastPath) buildBody(event alert.Sismo) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Magnitude: %.1f Mw\n", event.Magnitude))
+	fmt.Fprintf(&sb, "Magnitude: %.1f Mw\n", event.Magnitude)
 	if event.Depth > 0 {
-		sb.WriteString(fmt.Sprintf("Depth: %.1f km\n", event.Depth))
+		fmt.Fprintf(&sb, "Depth: %.1f km\n", event.Depth)
 	}
-	sb.WriteString(fmt.Sprintf("Origin: %s\n", origin.Format(time.RFC3339)))
-	sb.WriteString(fmt.Sprintf("Location: %s\n\n", event.Location))
+	fmt.Fprintf(&sb, "Origin: %s\n", origin.Format(time.RFC3339))
+	fmt.Fprintf(&sb, "Location: %s\n\n", event.Location)
 
 	if len(fp.familyLocs) == 0 {
 		sb.WriteString("— pending classification")
@@ -189,7 +189,7 @@ func (fp *FastPath) buildBody(event alert.Sismo) string {
 		if sArr.After(now) {
 			sStr = fmt.Sprintf("en %ds", int(sArr.Sub(now).Seconds()))
 		}
-		sb.WriteString(fmt.Sprintf("  - %s (%.0f km): Onda P %s | Onda S %s\n", loc.Name, dist, pStr, sStr))
+		fmt.Fprintf(&sb, "  - %s (%.0f km): Onda P %s | Onda S %s\n", loc.Name, dist, pStr, sStr)
 	}
 	sb.WriteString("\n— pending classification")
 	return sb.String()

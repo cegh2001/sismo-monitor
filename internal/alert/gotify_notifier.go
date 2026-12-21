@@ -128,7 +128,7 @@ func (n *GotifyNotifier) send(alert Alert) error {
 
 	var title string
 	var message string
-	priority := 5
+	var priority int
 
 	if alert.EarlyWarning {
 		title = fmt.Sprintf("⚠️ [EARLY WARNING] M%.1f - %s", alert.Sismo.Magnitude, alert.Sismo.Location)
@@ -206,7 +206,11 @@ func (n *GotifyNotifier) send(alert Alert) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil && n.logger != nil {
+			n.logger("Close Gotify alert response: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("gotify API returned status code %d", resp.StatusCode)
@@ -239,7 +243,7 @@ func (n *GotifyNotifier) SendSynthesisReport(report SynthesisResponse) error {
 	if len(report.Citations) > 0 {
 		msgBuilder.WriteString("\n\n**Fuentes verificadas:**\n")
 		for _, c := range report.Citations {
-			msgBuilder.WriteString(fmt.Sprintf("- [%s](%s)\n", c.Title, c.URL))
+			fmt.Fprintf(&msgBuilder, "- [%s](%s)\n", c.Title, c.URL)
 		}
 	}
 
@@ -277,7 +281,11 @@ func (n *GotifyNotifier) SendSynthesisReport(report SynthesisResponse) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil && n.logger != nil {
+			n.logger("Close Gotify alert response: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("gotify API returned status code %d", resp.StatusCode)

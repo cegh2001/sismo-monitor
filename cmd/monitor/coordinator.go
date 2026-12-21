@@ -187,10 +187,12 @@ func (c *Coordinator) EmitGapSnapshot(ctx context.Context, now time.Time) []aler
 			}
 
 			c.log("Phase transition %v -> %v for cell %s, dispatching alert", prev, ph.Phase, ph.GridCell)
-			_ = c.notifier.Notify(ctx, alert.Alert{
+			if err := c.notifier.Notify(ctx, alert.Alert{
 				Sismo: payload,
 				Level: alert.LevelInstability,
-			})
+			}); err != nil {
+				c.log("Failed to dispatch instability alert: %v", err)
+			}
 
 			// Update cooldown
 			if c.stateStore != nil {
@@ -224,8 +226,12 @@ func (c *Coordinator) EmitGapSnapshot(ctx context.Context, now time.Time) []aler
 						return
 					}
 					c.sendTui(tui.MsgGemmaReport{Report: resp})
-					if rn, ok := c.notifier.(interface{ SendSynthesisReport(alert.SynthesisResponse) error }); ok {
-						_ = rn.SendSynthesisReport(resp)
+					if rn, ok := c.notifier.(interface {
+						SendSynthesisReport(alert.SynthesisResponse) error
+					}); ok {
+						if err := rn.SendSynthesisReport(resp); err != nil {
+							c.log("Failed to dispatch synthesis report: %v", err)
+						}
 					}
 				}(ph.GridCell, prev, ph.Phase, payload, events)
 			}
@@ -390,8 +396,12 @@ func (c *Coordinator) TriggerManualAnalysisWithEngine(ctx context.Context, engin
 			return
 		}
 		c.sendTui(tui.MsgGemmaReport{Report: resp})
-		if rn, ok := c.notifier.(interface{ SendSynthesisReport(alert.SynthesisResponse) error }); ok {
-			_ = rn.SendSynthesisReport(resp)
+		if rn, ok := c.notifier.(interface {
+			SendSynthesisReport(alert.SynthesisResponse) error
+		}); ok {
+			if err := rn.SendSynthesisReport(resp); err != nil {
+				c.log("Failed to dispatch synthesis report: %v", err)
+			}
 		}
 	}()
 }

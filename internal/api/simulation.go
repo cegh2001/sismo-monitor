@@ -75,7 +75,9 @@ func (s *SimulationServer) Start(ctx context.Context) error {
 			s.log("Simulation HTTP server shutting down...")
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = server.Shutdown(shutdownCtx)
+			if err := server.Shutdown(shutdownCtx); err != nil {
+				s.log("Simulation HTTP server shutdown failed: %v", err)
+			}
 		case <-listenDone:
 		}
 	}()
@@ -153,10 +155,12 @@ func (s *SimulationServer) handleTestAlert(w http.ResponseWriter, r *http.Reques
 		s.log("Instability simulation triggered (5 hist, 3 swarm events injected).")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		if err := json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": "success",
 			"sismo":  lastSismo,
-		})
+		}); err != nil {
+			s.log("Encode instability simulation response: %v", err)
+		}
 		return
 	}
 
@@ -206,22 +210,28 @@ func (s *SimulationServer) handleTestAlert(w http.ResponseWriter, r *http.Reques
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	if err := json.NewEncoder(w).Encode(map[string]interface{}{
 		"status": "success",
 		"sismo":  sismo,
-	})
+	}); err != nil {
+		s.log("Encode simulation response: %v", err)
+	}
 }
 
 func (s *SimulationServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"status":"ok"}`))
+	if _, err := w.Write([]byte(`{"status":"ok"}`)); err != nil {
+		s.log("Write health response: %v", err)
+	}
 }
 
 func (s *SimulationServer) handleReady(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"status":"ready"}`))
+	if _, err := w.Write([]byte(`{"status":"ready"}`)); err != nil {
+		s.log("Write ready response: %v", err)
+	}
 }
 
 func (s *SimulationServer) log(format string, args ...interface{}) {
@@ -258,9 +268,11 @@ func (s *SimulationServer) handleGemmaAnalyze(w http.ResponseWriter, r *http.Req
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{
+	if err := json.NewEncoder(w).Encode(map[string]string{
 		"status":  "triggered",
 		"engine":  engine,
 		"message": fmt.Sprintf("Manual %s analysis requested", engine),
-	})
+	}); err != nil {
+		s.log("Encode Gemma analysis response: %v", err)
+	}
 }

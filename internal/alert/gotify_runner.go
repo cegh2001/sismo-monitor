@@ -56,7 +56,9 @@ func EnsureGotifyServerRunning(ctx context.Context, gotifyURL string, logger fun
 
 	// 2. Ensure bin directory and binary exist
 	binDir := "bin"
-	_ = os.MkdirAll(binDir, 0755)
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		return fmt.Errorf("create Gotify bin directory: %w", err)
+	}
 
 	exePath := filepath.Join(binDir, "gotify-server.exe")
 	if _, err := os.Stat(exePath); os.IsNotExist(err) {
@@ -68,8 +70,12 @@ func EnsureGotifyServerRunning(ctx context.Context, gotifyURL string, logger fun
 	}
 
 	// 3. Ensure config.yml exists with correct port
-	_ = os.MkdirAll(filepath.Join(binDir, "data"), 0755)
-	_ = ensureGotifyConfigFile(binDir, port)
+	if err := os.MkdirAll(filepath.Join(binDir, "data"), 0755); err != nil {
+		return fmt.Errorf("create Gotify data directory: %w", err)
+	}
+	if err := ensureGotifyConfigFile(binDir, port); err != nil {
+		return fmt.Errorf("ensure Gotify config: %w", err)
+	}
 
 	// 4. Launch Gotify Server process using absolute paths
 	absExePath, err := filepath.Abs(exePath)
@@ -114,26 +120,34 @@ func isGotifyReachable(targetURL string) bool {
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Get(targetURL + "/health")
 	if err == nil {
-		_ = resp.Body.Close()
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			fmt.Fprintf(os.Stderr, "close Gotify health response: %v\n", closeErr)
+		}
 		return true
 	}
 
 	// Fallback check root /
 	respRoot, errRoot := client.Get(targetURL + "/")
 	if errRoot == nil {
-		_ = respRoot.Body.Close()
+		if closeErr := respRoot.Body.Close(); closeErr != nil {
+			fmt.Fprintf(os.Stderr, "close Gotify root response: %v\n", closeErr)
+		}
 		return true
 	}
 
 	return false
 }
 
-func downloadAndExtractGotify(targetPath, downloadURL string) error {
+func downloadAndExtractGotify(targetPath, downloadURL string) (retErr error) {
 	resp, err := http.Get(downloadURL)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("close Gotify download response: %w", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d downloading %s", resp.StatusCode, downloadURL)
@@ -165,16 +179,26 @@ func downloadAndExtractGotify(targetPath, downloadURL string) error {
 	if err != nil {
 		return err
 	}
-	defer rc.Close()
+	defer func() {
+		if err := rc.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("close Gotify zip entry: %w", err)
+		}
+	}()
 
 	outFile, err := os.Create(targetPath)
 	if err != nil {
 		return err
 	}
-	defer outFile.Close()
+	defer func() {
+		if err := outFile.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("close Gotify executable: %w", err)
+		}
+	}()
 
-	_, err = io.Copy(outFile, rc)
-	return err
+	if _, err := io.Copy(outFile, rc); err != nil {
+		return fmt.Errorf("extract Gotify executable: %w", err)
+	}
+	return nil
 }
 
 func ensureGotifyConfigFile(binDir, portStr string) error {

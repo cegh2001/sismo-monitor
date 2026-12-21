@@ -77,7 +77,9 @@ func newTestFastPath(t *testing.T, magThreshold float64, rateLimit time.Duration
 		atomic.AddInt32(&sendCount, 1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":1,"request":"req-test"}`))
+		if _, err := w.Write([]byte(`{"status":1,"request":"req-test"}`)); err != nil {
+			t.Errorf("write fastpath response: %v", err)
+		}
 	}))
 	t.Cleanup(ts.Close)
 
@@ -263,12 +265,16 @@ func TestFastPath_StartProcessesEvents(t *testing.T) {
 func TestFastPath_DispatchedMessageContainsEarlyWarningAndFamilyETA(t *testing.T) {
 	var capturedTitle, capturedMessage string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse fastpath form: %v", err)
+		}
 		capturedTitle = r.FormValue("title")
 		capturedMessage = r.FormValue("message")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":1,"request":"req-eta"}`))
+		if _, err := w.Write([]byte(`{"status":1,"request":"req-eta"}`)); err != nil {
+			t.Errorf("write ETA response: %v", err)
+		}
 	}))
 	defer ts.Close()
 

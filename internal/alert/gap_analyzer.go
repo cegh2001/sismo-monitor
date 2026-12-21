@@ -20,7 +20,7 @@ type GapAnalyzer struct {
 	mu            sync.RWMutex
 	saveMu        sync.Mutex
 	sismos        []Sismo
-	sismosMap     map[string]int      // Quick O(1) deduplication
+	sismosMap     map[string]int     // Quick O(1) deduplication
 	cellSismosMap map[string][]Sismo // Group sismos by grid cell (sorted by Time)
 	dbPath        string
 	saveChan      chan struct{}
@@ -118,21 +118,37 @@ func (g *GapAnalyzer) writeSismosAtomic(realSismos []Sismo) error {
 		return fmt.Errorf("open tmp db file failed: %w", err)
 	}
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		closeErr := f.Close()
+		removeErr := os.Remove(tmpPath)
+		if closeErr != nil {
+			return fmt.Errorf("write tmp db file failed: %w (close tmp db file: %v; remove tmp db file: %v)", err, closeErr, removeErr)
+		}
+		if removeErr != nil {
+			return fmt.Errorf("write tmp db file failed: %w (remove tmp db file: %v)", err, removeErr)
+		}
 		return fmt.Errorf("write tmp db file failed: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		closeErr := f.Close()
+		removeErr := os.Remove(tmpPath)
+		if closeErr != nil {
+			return fmt.Errorf("sync tmp db file failed: %w (close tmp db file: %v; remove tmp db file: %v)", err, closeErr, removeErr)
+		}
+		if removeErr != nil {
+			return fmt.Errorf("sync tmp db file failed: %w (remove tmp db file: %v)", err, removeErr)
+		}
 		return fmt.Errorf("sync tmp db file failed: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		if removeErr := os.Remove(tmpPath); removeErr != nil {
+			return fmt.Errorf("close tmp db file failed: %w (remove tmp db file: %v)", err, removeErr)
+		}
 		return fmt.Errorf("close tmp db file failed: %w", err)
 	}
 	if err := os.Rename(tmpPath, g.dbPath); err != nil {
-		_ = os.Remove(tmpPath)
+		if removeErr := os.Remove(tmpPath); removeErr != nil {
+			return fmt.Errorf("rename tmp db file failed: %w (remove tmp db file: %v)", err, removeErr)
+		}
 		return fmt.Errorf("rename tmp db file failed: %w", err)
 	}
 	return nil
@@ -185,7 +201,9 @@ func (g *GapAnalyzer) Add(s Sismo) (bool, error) {
 		}
 		g.mu.Unlock()
 		if needsSyncSave {
-			_ = g.writeSismosAtomic(syncSnapshot)
+			if err := g.writeSismosAtomic(syncSnapshot); err != nil {
+				return trigger, fmt.Errorf("persist gap state after add: %w", err)
+			}
 		}
 		return trigger, nil
 	}
@@ -448,7 +466,9 @@ func (g *GapAnalyzer) StartWriter(ctx context.Context) {
 		g.mu.RLock()
 		snapshot := g.snapshotRealSismosLocked()
 		g.mu.RUnlock()
-		_ = g.writeSismosAtomic(snapshot)
+		if err := g.writeSismosAtomic(snapshot); err != nil {
+			fmt.Fprintf(os.Stderr, "persist gap state: %v\n", err)
+		}
 	}
 
 	var (

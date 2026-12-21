@@ -82,7 +82,9 @@ func TestEMSCReconnection(t *testing.T) {
 			return
 		}
 		// Immediately close connection to trigger client reconnect
-		conn.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close EMSC test connection: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -122,7 +124,9 @@ func TestEMSCImmediateCloseAppliesExponentialBackoff(t *testing.T) {
 		if err != nil {
 			return
 		}
-		conn.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close EMSC test connection: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -161,7 +165,11 @@ func TestEMSCOutOfBoundsFiltering(t *testing.T) {
 			t.Logf("Upgrade error: %v", err)
 			return
 		}
-		defer conn.Close()
+		defer func() {
+			if err := conn.Close(); err != nil {
+				t.Errorf("close EMSC test connection: %v", err)
+			}
+		}()
 
 		msgInBounds := `{
 			"action": "create",
@@ -193,8 +201,12 @@ func TestEMSCOutOfBoundsFiltering(t *testing.T) {
 			}
 		}`
 
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds))
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(msgOutOfBounds))
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds)); err != nil {
+			t.Errorf("write in-bounds EMSC message: %v", err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(msgOutOfBounds)); err != nil {
+			t.Errorf("write out-of-bounds EMSC message: %v", err)
+		}
 
 		// Keep connection open until client disconnects or test cancels
 		select {
@@ -240,7 +252,11 @@ func TestEMSCDualChannel_FastOutReceivesInBoundsEvent(t *testing.T) {
 			t.Logf("Upgrade error: %v", err)
 			return
 		}
-		defer conn.Close()
+		defer func() {
+			if err := conn.Close(); err != nil {
+				t.Errorf("close EMSC test connection: %v", err)
+			}
+		}()
 
 		msgInBounds := `{
 			"action": "create",
@@ -256,7 +272,9 @@ func TestEMSCDualChannel_FastOutReceivesInBoundsEvent(t *testing.T) {
 				}
 			}
 		}`
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds))
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds)); err != nil {
+			t.Errorf("write EMSC test message: %v", err)
+		}
 
 		select {
 		case <-r.Context().Done():
@@ -307,7 +325,11 @@ func TestEMSCDualChannel_FastOutFullDropsToFastPathOnly(t *testing.T) {
 			t.Logf("Upgrade error: %v", err)
 			return
 		}
-		defer conn.Close()
+		defer func() {
+			if err := conn.Close(); err != nil {
+				t.Errorf("close EMSC test connection: %v", err)
+			}
+		}()
 
 		msgInBounds := `{
 			"action": "create",
@@ -323,7 +345,9 @@ func TestEMSCDualChannel_FastOutFullDropsToFastPathOnly(t *testing.T) {
 				}
 			}
 		}`
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds))
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds)); err != nil {
+			t.Errorf("write EMSC test message: %v", err)
+		}
 
 		select {
 		case <-r.Context().Done():
@@ -377,7 +401,11 @@ func TestEMSCDualChannel_NilFastOutIsNoOp(t *testing.T) {
 			t.Logf("Upgrade error: %v", err)
 			return
 		}
-		defer conn.Close()
+		defer func() {
+			if err := conn.Close(); err != nil {
+				t.Errorf("close EMSC test connection: %v", err)
+			}
+		}()
 
 		msgInBounds := `{
 			"action": "create",
@@ -393,7 +421,9 @@ func TestEMSCDualChannel_NilFastOutIsNoOp(t *testing.T) {
 				}
 			}
 		}`
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds))
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(msgInBounds)); err != nil {
+			t.Errorf("write EMSC test message: %v", err)
+		}
 
 		select {
 		case <-r.Context().Done():

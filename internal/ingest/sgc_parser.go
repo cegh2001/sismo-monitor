@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 	"sismo-monitor/internal/alert"
 	"sismo-monitor/internal/geo"
 )
@@ -222,7 +224,7 @@ func parseSpecificLocation(place string, nearby string) string {
 
 	if department != "" {
 		if strings.EqualFold(department, "venezuela") || strings.EqualFold(department, "colombia") {
-			department = strings.Title(strings.ToLower(department))
+			department = cases.Title(language.Spanish).String(strings.ToLower(department))
 		}
 		locationName = strings.Join(strings.Fields(locationName), " ")
 		locationName += ", " + department

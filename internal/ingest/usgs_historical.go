@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"sismo-monitor/internal/alert"
@@ -58,7 +59,11 @@ func (w *USGSHistoricalWorker) Fetch(ctx context.Context, starttime time.Time) (
 	if err != nil {
 		return nil, fmt.Errorf("USGS historical HTTP request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close USGS historical response: %v\n", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("USGS historical HTTP response code: %d", resp.StatusCode)

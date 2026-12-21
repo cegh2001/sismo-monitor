@@ -10,7 +10,9 @@ import (
 func TestIsGotifyReachable(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"health":"green"}`))
+		if _, err := w.Write([]byte(`{"health":"green"}`)); err != nil {
+			t.Errorf("write Gotify health response: %v", err)
+		}
 	}))
 	defer server.Close()
 

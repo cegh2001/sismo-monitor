@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -187,10 +188,16 @@ func (c *FDSNClient) Fetch(ctx context.Context) ([]alert.Sismo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("GET %s failed: %w", u.String(), err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close FDSN response: %v\n", err)
+		}
+	}()
 
 	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return nil, fmt.Errorf("drain FDSN response: %w", err)
+		}
 		c.mu.Lock()
 		c.bootstrapped = true
 		if lm := resp.Header.Get("Last-Modified"); lm != "" {
@@ -201,7 +208,9 @@ func (c *FDSNClient) Fetch(ctx context.Context) ([]alert.Sismo, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return nil, fmt.Errorf("drain FDSN HTTP %d response: %w", resp.StatusCode, err)
+		}
 		return nil, fmt.Errorf("HTTP response code: %d", resp.StatusCode)
 	}
 

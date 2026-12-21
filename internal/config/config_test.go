@@ -24,9 +24,13 @@ func clearFastPathEnv(t *testing.T) {
 		"DAEMON_MODE",
 	}
 	for _, e := range envs {
-		_ = os.Unsetenv(e)
+		if err := os.Unsetenv(e); err != nil {
+			t.Errorf("unset %s: %v", e, err)
+		}
 	}
-	_ = os.Remove(".env")
+	if err := os.Remove(".env"); err != nil && !os.IsNotExist(err) {
+		t.Errorf("remove .env: %v", err)
+	}
 }
 
 func TestLoadDotEnv(t *testing.T) {
@@ -37,7 +41,11 @@ func TestLoadDotEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create temporary .env file: %v", err)
 	}
-	defer os.Remove(".env")
+	t.Cleanup(func() {
+		if err := os.Remove(".env"); err != nil && !os.IsNotExist(err) {
+			t.Errorf("remove .env: %v", err)
+		}
+	})
 
 	cfg := Load()
 

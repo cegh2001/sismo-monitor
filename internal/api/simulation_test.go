@@ -26,7 +26,10 @@ func TestHandleTestAlert(t *testing.T) {
 			Depth:     15.0,
 			Location:  "La Guaira Test",
 		}
-		body, _ := json.Marshal(payload)
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
 
 		req := httptest.NewRequest(http.MethodPost, "/test-alert", bytes.NewBuffer(body))
 		w := httptest.NewRecorder()
@@ -34,7 +37,11 @@ func TestHandleTestAlert(t *testing.T) {
 		server.handleTestAlert(w, req)
 
 		resp := w.Result()
-		defer resp.Body.Close()
+		t.Cleanup(func() {
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close simulation response: %v", err)
+			}
+		})
 
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("Expected status code 200, got %d", resp.StatusCode)
@@ -67,7 +74,11 @@ func TestHandleTestAlert(t *testing.T) {
 		server.handleTestAlert(w, req)
 
 		resp := w.Result()
-		defer resp.Body.Close()
+		t.Cleanup(func() {
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close simulation response: %v", err)
+			}
+		})
 
 		if resp.StatusCode != http.StatusMethodNotAllowed {
 			t.Errorf("Expected status code 405, got %d", resp.StatusCode)
@@ -84,7 +95,11 @@ func TestHandleTestAlert(t *testing.T) {
 		server.handleTestAlert(w, req)
 
 		resp := w.Result()
-		defer resp.Body.Close()
+		t.Cleanup(func() {
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close simulation response: %v", err)
+			}
+		})
 
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("Expected status code 400, got %d", resp.StatusCode)
@@ -100,7 +115,10 @@ func TestHandleTestAlert(t *testing.T) {
 			Latitude:  10.60,
 			Longitude: -66.93,
 		}
-		body, _ := json.Marshal(payload)
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
 
 		req := httptest.NewRequest(http.MethodPost, "/test-alert", bytes.NewBuffer(body))
 		w := httptest.NewRecorder()
@@ -108,7 +126,11 @@ func TestHandleTestAlert(t *testing.T) {
 		server.handleTestAlert(w, req)
 
 		resp := w.Result()
-		defer resp.Body.Close()
+		t.Cleanup(func() {
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close simulation response: %v", err)
+			}
+		})
 
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("Expected status code 400, got %d", resp.StatusCode)
@@ -122,7 +144,9 @@ func TestSimulationServerGracefulShutdown(t *testing.T) {
 		t.Fatalf("Failed to allocate free port: %v", err)
 	}
 	port := fmt.Sprintf("%d", ln.Addr().(*net.TCPAddr).Port)
-	_ = ln.Close()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
 
 	server := NewSimulationServer(port, make(chan alert.Sismo, 10), nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -139,7 +163,9 @@ func TestSimulationServerGracefulShutdown(t *testing.T) {
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(healthURL)
 		if err == nil {
-			_ = resp.Body.Close()
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				t.Errorf("close health response: %v", closeErr)
+			}
 			if resp.StatusCode == http.StatusOK {
 				ready = true
 				break

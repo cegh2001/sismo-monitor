@@ -14,9 +14,8 @@ import (
 
 // stubNotifier records Notify calls for assertions.
 type stubNotifier struct {
-	mu     sync.Mutex
-	calls  []alert.Alert
-	closed bool
+	mu    sync.Mutex
+	calls []alert.Alert
 }
 
 func (s *stubNotifier) Notify(ctx context.Context, a alert.Alert) error {
@@ -196,13 +195,15 @@ func TestCoordinatorCooldownBlocksDuplicateNotifications(t *testing.T) {
 
 	// Pre-register a second cell (G_c2) by adding events to the same analyzer
 	// to simulate multi-cell scenario. We do this by adding events directly.
-	_, _ = ga1.Add(alert.Sismo{
+	if _, err := ga1.Add(alert.Sismo{
 		ID:        "ms2",
 		Source:    "USGS",
 		Magnitude: 4.5,
 		Time:      now.Add(-1 * 24 * time.Hour),
 		GridCell:  "G_c2",
-	})
+	}); err != nil {
+		t.Fatalf("add second-cell event: %v", err)
+	}
 
 	// First emit
 	coord.EmitGapSnapshot(context.Background(), now)

@@ -55,7 +55,9 @@ func TestUSGSClientParsingAndFiltering(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(mockGeoJSON))
+		if _, err := w.Write([]byte(mockGeoJSON)); err != nil {
+			t.Errorf("write USGS response: %v", err)
+		}
 	}))
 	defer ts.Close()
 
@@ -117,7 +119,9 @@ func TestUSGSClientDeduplication(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(mockGeoJSON))
+		if _, err := w.Write([]byte(mockGeoJSON)); err != nil {
+			t.Errorf("write USGS response: %v", err)
+		}
 	}))
 	defer ts.Close()
 
@@ -125,14 +129,18 @@ func TestUSGSClientDeduplication(t *testing.T) {
 	out := make(chan alert.Sismo, 10)
 
 	// First fetch should dispatch the event
-	_ = client.fetchAndDispatch(context.Background(), out)
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("first USGS fetch: %v", err)
+	}
 	if len(out) != 1 {
 		t.Fatalf("Expected 1 event dispatched, got %d", len(out))
 	}
-	_ = <-out
+	<-out
 
 	// Second fetch should deduplicate it
-	_ = client.fetchAndDispatch(context.Background(), out)
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("second USGS fetch: %v", err)
+	}
 	if len(out) != 0 {
 		t.Fatalf("Expected 0 events dispatched (deduplicated), got %d", len(out))
 	}
@@ -169,7 +177,9 @@ func TestUSGSClientConditionalGet304(t *testing.T) {
 			w.Header().Set("ETag", `"usgs-v1"`)
 			w.Header().Set("Last-Modified", "Mon, 01 Jan 2026 00:00:00 GMT")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(mockGeoJSON))
+			if _, err := w.Write([]byte(mockGeoJSON)); err != nil {
+				t.Errorf("write USGS response: %v", err)
+			}
 			return
 		}
 		seenIfNoneMatch = r.Header.Get("If-None-Match")

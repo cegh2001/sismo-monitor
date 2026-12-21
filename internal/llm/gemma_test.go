@@ -196,11 +196,15 @@ func runFallbackScenario(t *testing.T, failStatus int, failBody string) []string
 
 		if model == geminiCascade[0].Name {
 			w.WriteHeader(failStatus)
-			_, _ = io.WriteString(w, failBody)
+			if _, err := io.WriteString(w, failBody); err != nil {
+				t.Errorf("write Gemini fallback response: %v", err)
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"CLASIFICACION: CALMA_REAJUSTE\n\nResumen Ejecutivo: sin cambios significativos."}]},"finishReason":"STOP","index":0}]}`)
+		if _, err := io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"CLASIFICACION: CALMA_REAJUSTE\n\nResumen Ejecutivo: sin cambios significativos."}]},"finishReason":"STOP","index":0}]}`); err != nil {
+			t.Errorf("write Gemini response: %v", err)
+		}
 	})
 	defer cleanup()
 
@@ -249,11 +253,15 @@ func TestSynthesizeGeminiFallsBackToGemmaReserve(t *testing.T) {
 
 		if strings.HasPrefix(model, "gemini-") {
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"code":429,"message":"quota exceeded","status":"RESOURCE_EXHAUSTED"}}`)
+			if _, err := io.WriteString(w, `{"error":{"code":429,"message":"quota exceeded","status":"RESOURCE_EXHAUSTED"}}`); err != nil {
+				t.Errorf("write Gemini 429 response: %v", err)
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"CLASIFICACION: CALMA_REAJUSTE\n\nResumen Ejecutivo: reserva gemma operativa."}]},"finishReason":"STOP","index":0}]}`)
+		if _, err := io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"CLASIFICACION: CALMA_REAJUSTE\n\nResumen Ejecutivo: reserva gemma operativa."}]},"finishReason":"STOP","index":0}]}`); err != nil {
+			t.Errorf("write Gemini response: %v", err)
+		}
 	})
 	defer cleanup()
 
@@ -281,11 +289,15 @@ func TestSynthesizeGemmaEngineDirect(t *testing.T) {
 
 		if model == gemmaCascade[0].Name {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = io.WriteString(w, `{"error":{"code":503,"message":"The request timed out. Please try again.","status":"UNAVAILABLE"}}`)
+			if _, err := io.WriteString(w, `{"error":{"code":503,"message":"The request timed out. Please try again.","status":"UNAVAILABLE"}}`); err != nil {
+				t.Errorf("write Gemma 503 response: %v", err)
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"CLASIFICACION: CONFIRMACION\n\nResumen Ejecutivo: respuesta gemma 26b."}]},"finishReason":"STOP","index":0}]}`)
+		if _, err := io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"CLASIFICACION: CONFIRMACION\n\nResumen Ejecutivo: respuesta gemma 26b."}]},"finishReason":"STOP","index":0}]}`); err != nil {
+			t.Errorf("write Gemma response: %v", err)
+		}
 	})
 	defer cleanup()
 

@@ -67,9 +67,15 @@ func TestCoordinatorStateStore_PersistAndReload(t *testing.T) {
 
 	// Create store and set some state
 	store1 := NewCoordinatorStateStore(path)
-	store1.SetPrevState("G_22_12", alert.PhaseReplicas)
-	store1.SetCooldown("G_22_12", time.Now())
-	store1.MarkNotified("event:abc")
+	if err := store1.SetPrevState("G_22_12", alert.PhaseReplicas); err != nil {
+		t.Fatalf("SetPrevState: %v", err)
+	}
+	if err := store1.SetCooldown("G_22_12", time.Now()); err != nil {
+		t.Fatalf("SetCooldown: %v", err)
+	}
+	if err := store1.MarkNotified("event:abc"); err != nil {
+		t.Fatalf("MarkNotified: %v", err)
+	}
 
 	// Create new store and load
 	store2 := NewCoordinatorStateStore(path)
@@ -94,8 +100,12 @@ func TestCoordinatorStateStore_PruneNotified(t *testing.T) {
 	store := NewCoordinatorStateStore(filepath.Join(dir, "state.json"))
 
 	// Mark some notifications
-	store.MarkNotified("event:old")
-	store.MarkNotified("event:new")
+	if err := store.MarkNotified("event:old"); err != nil {
+		t.Fatalf("MarkNotified old: %v", err)
+	}
+	if err := store.MarkNotified("event:new"); err != nil {
+		t.Fatalf("MarkNotified new: %v", err)
+	}
 
 	// Manually set old timestamp (simulate old entry)
 	state := store.GetAllState()
@@ -104,7 +114,9 @@ func TestCoordinatorStateStore_PruneNotified(t *testing.T) {
 	store.mu.Lock()
 	store.state = state
 	store.mu.Unlock()
-	store.Save()
+	if err := store.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
 
 	// Prune with 24h maxAge
 	if err := store.PruneNotified(24 * time.Hour); err != nil {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -158,15 +159,23 @@ func (c *USGSClient) Fetch(ctx context.Context) ([]alert.Sismo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("GET %s failed: %w", c.url, err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close USGS response: %v\n", err)
+		}
+	}()
 
 	if resp.StatusCode == http.StatusNotModified {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return nil, fmt.Errorf("drain USGS response: %w", err)
+		}
 		return nil, nil
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return nil, fmt.Errorf("drain USGS HTTP %d response: %w", resp.StatusCode, err)
+		}
 		return nil, fmt.Errorf("HTTP response code: %d", resp.StatusCode)
 	}
 

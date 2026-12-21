@@ -33,7 +33,9 @@ func TestGotifyNotifierMock(t *testing.T) {
 			Location:  "Caracas",
 		},
 	}
-	_ = notifier.SendNow(realEvent)
+	if err := notifier.SendNow(realEvent); err != nil {
+		t.Errorf("SendNow real event: %v", err)
+	}
 
 	// Simulated event -> SHOULD log mock alert
 	simEvent := Alert{
@@ -46,7 +48,9 @@ func TestGotifyNotifierMock(t *testing.T) {
 			Distance:  120.0,
 		},
 	}
-	_ = notifier.SendNow(simEvent)
+	if err := notifier.SendNow(simEvent); err != nil {
+		t.Errorf("SendNow simulated event: %v", err)
+	}
 
 	// Verify only simulated event logged mock alert
 	mockCount := 0
@@ -72,9 +76,13 @@ func TestGotifyNotifierSend(t *testing.T) {
 			t.Errorf("Expected path /message, got %s", r.URL.Path)
 		}
 		receivedToken = r.Header.Get("X-Gotify-Key")
-		_ = json.NewDecoder(r.Body).Decode(&receivedPayload)
+		if err := json.NewDecoder(r.Body).Decode(&receivedPayload); err != nil {
+			t.Errorf("decode Gotify request: %v", err)
+		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":1}`))
+		if _, err := w.Write([]byte(`{"id":1}`)); err != nil {
+			t.Errorf("write Gotify response: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -112,9 +120,13 @@ func TestGotifyNotifierSendSynthesisReport(t *testing.T) {
 	var receivedPayload gotifyMessagePayload
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&receivedPayload)
+		if err := json.NewDecoder(r.Body).Decode(&receivedPayload); err != nil {
+			t.Errorf("decode Gotify request: %v", err)
+		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":2}`))
+		if _, err := w.Write([]byte(`{"id":2}`)); err != nil {
+			t.Errorf("write Gotify response: %v", err)
+		}
 	}))
 	defer server.Close()
 

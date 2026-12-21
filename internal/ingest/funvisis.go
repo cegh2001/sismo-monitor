@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -142,10 +143,16 @@ func (s *FunvisisScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("GET %s failed: %w", s.url, err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close Funvisis response: %v\n", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return nil, fmt.Errorf("drain Funvisis response: %w", err)
+		}
 		return nil, fmt.Errorf("HTTP response code: %d", resp.StatusCode)
 	}
 
@@ -163,17 +170,17 @@ func (s *FunvisisScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
 
 	content := string(body)
 	trimmed := strings.TrimSpace(content)
-	
+
 	// Validate that we got actual content
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("empty response body from server")
 	}
-	
+
 	// Log first 100 chars for debugging if it looks malformed
 	if len(trimmed) < 10 {
 		return nil, fmt.Errorf("response too short (%d bytes): %q", len(trimmed), trimmed)
 	}
-	
+
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		return s.ParseJSON(trimmed)
 	}
@@ -201,7 +208,7 @@ func (s *FunvisisScraper) ParseHTML(html string) ([]alert.Sismo, error) {
 	for _, r := range rows {
 		cellContent := r[1]
 		cells := reFunvisisTD.FindAllStringSubmatch(cellContent, -1)
-		
+
 		if len(cells) < 6 {
 			continue
 		}
@@ -266,7 +273,14 @@ func (s *FunvisisScraper) parseRowData(dateStr, timeStr, latStr, lonStr, depthSt
 		return alert.Sismo{}, fmt.Errorf("longitude parsing: %w", err)
 	}
 
-	depthVal, _ := strconv.ParseFloat(clean(depthStr), 64)
+	depthVal := 0.0
+	if value := clean(depthStr); value != "" {
+		parsedDepth, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return alert.Sismo{}, fmt.Errorf("depth parsing: %w", err)
+		}
+		depthVal = parsedDepth
+	}
 
 	magClean := clean(magStr)
 	if magClean == "" {
@@ -282,7 +296,7 @@ func (s *FunvisisScraper) parseRowData(dateStr, timeStr, latStr, lonStr, depthSt
 
 	dateTimeStr := fmt.Sprintf("%s %s", strings.TrimSpace(dateStr), strings.TrimSpace(timeStr))
 	var eventTime time.Time
-	
+
 	layouts := []string{
 		"02-01-2006 15:04:05",
 		"02/01/2006 15:04:05",

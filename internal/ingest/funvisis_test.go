@@ -177,7 +177,9 @@ func TestFunvisisDeduplication(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(mockJSON))
+		if _, err := w.Write([]byte(mockJSON)); err != nil {
+			t.Errorf("write Funvisis response: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -187,14 +189,18 @@ func TestFunvisisDeduplication(t *testing.T) {
 	out := make(chan alert.Sismo, 10)
 
 	// First scrape should dispatch the event
-	_ = scraper.scrapeAndDispatch(context.Background(), out)
+	if err := scraper.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("first Funvisis scrape: %v", err)
+	}
 	if len(out) != 1 {
 		t.Fatalf("Expected 1 event on first scrape, got %d", len(out))
 	}
 	ev1 := <-out
 
 	// Second scrape should NOT dispatch any event (since it's a duplicate)
-	_ = scraper.scrapeAndDispatch(context.Background(), out)
+	if err := scraper.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("second Funvisis scrape: %v", err)
+	}
 	if len(out) != 0 {
 		t.Fatalf("Expected 0 events on second scrape (deduplicated), got %d", len(out))
 	}
@@ -248,11 +254,15 @@ func TestFunvisisDeduplication(t *testing.T) {
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(mockJSON2))
+		if _, err := w.Write([]byte(mockJSON2)); err != nil {
+			t.Errorf("write Funvisis response: %v", err)
+		}
 	})
 
 	// Third scrape should only dispatch the new event
-	_ = scraper.scrapeAndDispatch(context.Background(), out)
+	if err := scraper.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("Funvisis scrape: %v", err)
+	}
 	if len(out) != 1 {
 		t.Fatalf("Expected 1 new event on third scrape, got %d", len(out))
 	}
@@ -311,7 +321,9 @@ func TestFunvisisSorting(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(mockJSON))
+		if _, err := w.Write([]byte(mockJSON)); err != nil {
+			t.Errorf("write Funvisis response: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -320,7 +332,9 @@ func TestFunvisisSorting(t *testing.T) {
 
 	out := make(chan alert.Sismo, 10)
 
-	_ = scraper.scrapeAndDispatch(context.Background(), out)
+	if err := scraper.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("Funvisis scrape: %v", err)
+	}
 	if len(out) != 3 {
 		t.Fatalf("Expected 3 events dispatched, got %d", len(out))
 	}
@@ -345,7 +359,9 @@ func TestFunvisisEmptyResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("")) // Empty response
+		if _, err := w.Write([]byte("")); err != nil {
+			t.Errorf("write empty Funvisis response: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -366,7 +382,9 @@ func TestFunvisisTruncatedJSON(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"type": "FeatureCollection", "features": [`)) // Truncated
+		if _, err := w.Write([]byte(`{"type": "FeatureCollection", "features": [`)); err != nil {
+			t.Errorf("write truncated Funvisis response: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -387,7 +405,9 @@ func TestFunvisisShortResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{`)) // Too short
+		if _, err := w.Write([]byte(`{`)); err != nil {
+			t.Errorf("write short Funvisis response: %v", err)
+		}
 	}))
 	defer server.Close()
 

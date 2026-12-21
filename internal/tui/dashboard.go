@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -59,7 +60,10 @@ func NewModel(updateChan <-chan tea.Msg, port string, opts ...ModelOption) Model
 		return m
 	}
 
-	histSismos, _ := alert.LoadHistoricalSismos("data/sismos_historicos.json")
+	histSismos, err := alert.LoadHistoricalSismos("data/sismos_historicos.json")
+	if err != nil {
+		histSismos = nil
+	}
 	if histSismos == nil {
 		histSismos = make([]alert.Sismo, 0)
 	} else {
@@ -232,11 +236,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "home":
 				m.predictiveScroll = 0
 				return m, nil
-		case "g":
-			return m.openAnalysisView("gemini")
-		case "m":
-			return m.openAnalysisView("gemma")
-		case "end":
+			case "g":
+				return m.openAnalysisView("gemini")
+			case "m":
+				return m.openAnalysisView("gemma")
+			case "end":
 				content := m.renderPredictiveView()
 				totalLines := strings.Count(content, "\n") + 1
 				maxScroll := totalLines - m.termHeight
@@ -470,40 +474,23 @@ func triggerSimulation(port string, mag, lat, lon float64, loc string) tea.Cmd {
 			"depth":     10.0,
 			"location":  loc,
 		}
-		body, _ := json.Marshal(payload)
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return MsgLog(fmt.Sprintf("TUI: Encode simulation payload failed: %v", err))
+		}
 		resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 		if err != nil {
 			return MsgLog(fmt.Sprintf("TUI: Simulation trigger failed: %v", err))
 		}
-		defer resp.Body.Close()
+		defer func() {
+			if err := resp.Body.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "close simulation trigger response: %v\n", err)
+			}
+		}()
 		if resp.StatusCode != http.StatusOK {
 			return MsgLog(fmt.Sprintf("TUI: Simulation trigger status: %d", resp.StatusCode))
 		}
 		return MsgLog(fmt.Sprintf("TUI: Sim event dispatched: Mag %.1f Mw, Loc: %s", mag, loc))
-	}
-}
-
-func triggerSimulationWithCell(port string, mag, lat, lon float64, loc string, gridCell string) tea.Cmd {
-	return func() tea.Msg {
-		url := fmt.Sprintf("http://localhost:%s/test-alert", port)
-		payload := map[string]interface{}{
-			"magnitude": mag,
-			"latitude":  lat,
-			"longitude": lon,
-			"depth":     10.0,
-			"location":  loc,
-			"grid_cell": gridCell,
-		}
-		body, _ := json.Marshal(payload)
-		resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
-		if err != nil {
-			return MsgLog(fmt.Sprintf("TUI: Simulation trigger failed: %v", err))
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return MsgLog(fmt.Sprintf("TUI: Simulation trigger status: %d", resp.StatusCode))
-		}
-		return MsgLog(fmt.Sprintf("TUI: Sim event with cell %s dispatched: Mag %.1f Mw", gridCell, mag))
 	}
 }
 
@@ -513,12 +500,19 @@ func triggerInstabilitySimulation(port string) tea.Cmd {
 		payload := map[string]interface{}{
 			"instability_test": true,
 		}
-		body, _ := json.Marshal(payload)
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return MsgLog(fmt.Sprintf("TUI: Encode instability payload failed: %v", err))
+		}
 		resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 		if err != nil {
 			return MsgLog(fmt.Sprintf("TUI: Instability trigger failed: %v", err))
 		}
-		defer resp.Body.Close()
+		defer func() {
+			if err := resp.Body.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "close instability trigger response: %v\n", err)
+			}
+		}()
 		if resp.StatusCode != http.StatusOK {
 			return MsgLog(fmt.Sprintf("TUI: Instability trigger status: %d", resp.StatusCode))
 		}
@@ -571,7 +565,13 @@ func triggerGemmaAnalysis(port string, engine string) tea.Cmd {
 	}
 	return func() tea.Msg {
 		url := fmt.Sprintf("http://localhost:%s/api/gemma/analyze", port)
-		payload, _ := json.Marshal(map[string]string{"engine": engine})
+		payload, err := json.Marshal(map[string]string{"engine": engine})
+		if err != nil {
+			return MsgGemmaStatus{
+				Generating: false,
+				Message:    fmt.Sprintf("❌ Error al codificar solicitud IA (%s): %v", engine, err),
+			}
+		}
 		resp, err := http.Post(url, "application/json", bytes.NewBuffer(payload))
 		if err != nil {
 			return MsgGemmaStatus{
@@ -579,7 +579,11 @@ func triggerGemmaAnalysis(port string, engine string) tea.Cmd {
 				Message:    fmt.Sprintf("❌ Error al conectar con API IA (%s): %v", engine, err),
 			}
 		}
-		defer resp.Body.Close()
+		defer func() {
+			if err := resp.Body.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "close Gemma analysis response: %v\n", err)
+			}
+		}()
 		if resp.StatusCode != http.StatusOK {
 			return MsgGemmaStatus{
 				Generating: false,

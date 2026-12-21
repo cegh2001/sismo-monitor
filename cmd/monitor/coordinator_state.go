@@ -102,21 +102,37 @@ func (s *CoordinatorStateStore) saveLocked() error {
 		return fmt.Errorf("coordinator state open tmp: %w", err)
 	}
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		closeErr := f.Close()
+		removeErr := os.Remove(tmpPath)
+		if closeErr != nil {
+			return fmt.Errorf("coordinator state write: %w (close tmp: %v; remove tmp: %v)", err, closeErr, removeErr)
+		}
+		if removeErr != nil {
+			return fmt.Errorf("coordinator state write: %w (remove tmp: %v)", err, removeErr)
+		}
 		return fmt.Errorf("coordinator state write: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		closeErr := f.Close()
+		removeErr := os.Remove(tmpPath)
+		if closeErr != nil {
+			return fmt.Errorf("coordinator state sync: %w (close tmp: %v; remove tmp: %v)", err, closeErr, removeErr)
+		}
+		if removeErr != nil {
+			return fmt.Errorf("coordinator state sync: %w (remove tmp: %v)", err, removeErr)
+		}
 		return fmt.Errorf("coordinator state sync: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		if removeErr := os.Remove(tmpPath); removeErr != nil {
+			return fmt.Errorf("coordinator state close: %w (remove tmp: %v)", err, removeErr)
+		}
 		return fmt.Errorf("coordinator state close: %w", err)
 	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
-		_ = os.Remove(tmpPath)
+		if removeErr := os.Remove(tmpPath); removeErr != nil {
+			return fmt.Errorf("coordinator state rename: %w (remove tmp: %v)", err, removeErr)
+		}
 		return fmt.Errorf("coordinator state rename: %w", err)
 	}
 	s.dirty = false

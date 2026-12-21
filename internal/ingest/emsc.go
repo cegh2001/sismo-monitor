@@ -13,7 +13,6 @@ import (
 	"sismo-monitor/internal/log"
 )
 
-
 const (
 	writeWait  = 10 * time.Second
 	readWait   = 60 * time.Second
@@ -89,10 +88,11 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 		c.log("EMSC WebSocket connected successfully.")
 
 		// Configure deadlines and pong handler
-		conn.SetReadDeadline(time.Now().Add(readWait))
+		if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
+			c.log("EMSC set initial read deadline: %v", err)
+		}
 		conn.SetPongHandler(func(string) error {
-			conn.SetReadDeadline(time.Now().Add(readWait))
-			return nil
+			return conn.SetReadDeadline(time.Now().Add(readWait))
 		})
 
 		// Connection-specific context to stop the ping goroutine when the connection exits
@@ -124,7 +124,11 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 		go func() {
 			defer connWG.Done()
 			defer connCancel()
-			defer conn.Close()
+			defer func() {
+				if err := conn.Close(); err != nil {
+					c.log("EMSC close connection: %v", err)
+				}
+			}()
 			for {
 				_, message, err := conn.ReadMessage()
 				if err != nil {
@@ -133,7 +137,9 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 				}
 
 				// Reset read deadline on successful message
-				conn.SetReadDeadline(time.Now().Add(readWait))
+				if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
+					c.log("EMSC reset read deadline: %v", err)
+				}
 
 				var msg alertMessage
 				if err := json.Unmarshal(message, &msg); err != nil {
@@ -167,14 +173,18 @@ func (c *EMSCClient) Start(ctx context.Context, out chan<- alert.Sismo, fastOut 
 		select {
 		case <-ctx.Done():
 			c.log("Context cancelled. Closing EMSC connection.")
-			conn.Close()
+			if err := conn.Close(); err != nil {
+				c.log("EMSC close connection after cancellation: %v", err)
+			}
 			connCancel()
 			connWG.Wait()
 			return
 		case err := <-errChan:
 			c.log("EMSC connection closed or failed: %v. Retrying...", err)
 			connCancel()
-			conn.Close()
+			if closeErr := conn.Close(); closeErr != nil {
+				c.log("EMSC close connection after failure: %v", closeErr)
+			}
 			connWG.Wait()
 			if time.Since(connectedAt) >= minStable {
 				backoff = initialBackoff

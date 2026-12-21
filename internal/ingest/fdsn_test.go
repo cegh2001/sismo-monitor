@@ -158,7 +158,9 @@ func TestFDSNClientWindowShrinksAfterBootstrap(t *testing.T) {
 		startTimes = append(startTimes, r.URL.Query().Get("starttime"))
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(testQuakeML))
+		if _, err := w.Write([]byte(testQuakeML)); err != nil {
+			t.Errorf("write FDSN response: %v", err)
+		}
 	}))
 	defer ts.Close()
 
@@ -206,7 +208,9 @@ func TestFDSNClientNotModified304(t *testing.T) {
 		if reqNum == 1 {
 			w.Header().Set("Last-Modified", "Tue, 02 Jan 2026 12:00:00 GMT")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(testQuakeML))
+			if _, err := w.Write([]byte(testQuakeML)); err != nil {
+				t.Errorf("write FDSN response: %v", err)
+			}
 			return
 		}
 		seenIfModSince = r.Header.Get("If-Modified-Since")

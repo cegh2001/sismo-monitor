@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -180,10 +181,16 @@ func (s *SGCScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("GET %s failed: %w", feedURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close SGC response: %v\n", err)
+		}
+	}()
 
 	if resp.StatusCode == http.StatusNotModified {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return nil, fmt.Errorf("drain SGC response: %w", err)
+		}
 		s.mu.Lock()
 		s.resetCircuitBreakerLocked()
 		s.mu.Unlock()
@@ -191,7 +198,9 @@ func (s *SGCScraper) Scrape(ctx context.Context) ([]alert.Sismo, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return nil, fmt.Errorf("drain SGC HTTP %d response: %w", resp.StatusCode, err)
+		}
 		s.mu.Lock()
 		s.recordFailureLocked()
 		s.mu.Unlock()

@@ -116,7 +116,9 @@ func TestNotifiedStore_StartCleanup(t *testing.T) {
 	path := filepath.Join(dir, "notified.json")
 	store := NewNotifiedStore(path, 1*time.Millisecond) // very short maxAge
 
-	store.MarkNotified("event:will-expire")
+	if err := store.MarkNotified("event:will-expire"); err != nil {
+		t.Fatalf("MarkNotified: %v", err)
+	}
 
 	// Wait for entry to expire, then prune
 	time.Sleep(5 * time.Millisecond)

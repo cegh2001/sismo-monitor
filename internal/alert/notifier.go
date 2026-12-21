@@ -98,7 +98,7 @@ func (n *PushoverNotifier) SendSynthesisReport(report SynthesisResponse) error {
 	if len(report.Citations) > 0 {
 		msgBuilder.WriteString("\n\n<b>Fuentes verificadas:</b>\n")
 		for _, c := range report.Citations {
-			msgBuilder.WriteString(fmt.Sprintf("<a href=\"%s\">%s</a>\n", c.URL, c.Title))
+			fmt.Fprintf(&msgBuilder, "<a href=\"%s\">%s</a>\n", c.URL, c.Title)
 		}
 	}
 
@@ -136,11 +136,17 @@ func (n *PushoverNotifier) SendSynthesisReport(report SynthesisResponse) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil && n.logger != nil {
+			n.logger("Close Pushover response: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		var errData map[string]interface{}
-		_ = json.NewDecoder(resp.Body).Decode(&errData)
+		if err := json.NewDecoder(resp.Body).Decode(&errData); err != nil {
+			return fmt.Errorf("pushover API returned status %d (decode error response: %w)", resp.StatusCode, err)
+		}
 		return fmt.Errorf("pushover API returned status %d: %v", resp.StatusCode, errData)
 	}
 
@@ -265,17 +271,16 @@ func (n *PushoverNotifier) send(alert Alert) error {
 	data.Set("title", title)
 	data.Set("message", message)
 
-	priority := "0"
-	if alert.Level == LevelInstability {
+	priority := "-1"
+	switch alert.Level {
+	case LevelInstability:
 		priority = "2"
 		data.Set("retry", "30")
 		data.Set("expire", "3600")
-	} else if alert.Level == LevelCritical {
+	case LevelCritical:
 		priority = "1"
-	} else if alert.Level == LevelPreAlert || alert.Level == LevelSwarm {
+	case LevelPreAlert, LevelSwarm:
 		priority = "0"
-	} else {
-		priority = "-1"
 	}
 	data.Set("priority", priority)
 
@@ -289,11 +294,17 @@ func (n *PushoverNotifier) send(alert Alert) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil && n.logger != nil {
+			n.logger("Close Pushover response: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		var errData map[string]interface{}
-		_ = json.NewDecoder(resp.Body).Decode(&errData)
+		if err := json.NewDecoder(resp.Body).Decode(&errData); err != nil {
+			return fmt.Errorf("pushover API returned status %d (decode error response: %w)", resp.StatusCode, err)
+		}
 		return fmt.Errorf("pushover API returned status %d: %v", resp.StatusCode, errData)
 	}
 

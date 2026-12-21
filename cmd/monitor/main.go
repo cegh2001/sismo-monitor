@@ -280,10 +280,10 @@ func main() {
 						stats.FunvisisCount++
 					case "USGS":
 						stats.USGSEvents++
-				case "USGS FDSN":
-					stats.SgcEvents++ // Regional FDSN (replaces decommissioned IRIS)
-				case "SGC":
-					stats.IrisEvents++ // SGC Colombia headless scraper
+					case "USGS FDSN":
+						stats.SgcEvents++ // Regional FDSN (replaces decommissioned IRIS)
+					case "SGC":
+						stats.IrisEvents++ // SGC Colombia headless scraper
 					case "Simulation":
 						stats.SimEvents++
 					}
@@ -324,7 +324,9 @@ func main() {
 						eventKey := alert.NotificationKey(fused.ID)
 						if !coordStateStore.AlreadyNotified(eventKey) {
 							tuiLog("%s detected: Dispatching notification for %s...", level, fused.Location)
-							_ = notifier.Notify(ctx, alert.Alert{Sismo: fused, Level: level})
+							if err := notifier.Notify(ctx, alert.Alert{Sismo: fused, Level: level}); err != nil {
+								tuiLog("Failed to dispatch notification for %s: %v", fused.Location, err)
+							}
 							if err := coordStateStore.MarkNotified(eventKey); err != nil {
 								tuiLog("Failed to persist notification key: %v", err)
 							}
@@ -337,7 +339,9 @@ func main() {
 						if !coordStateStore.AlreadyNotified(swarmKey) {
 							stats.SwarmCount++
 							tuiLog("SWARM DETECTED: >= 5 events with M >= 3.0 under 300km in last 6 hours!")
-							_ = notifier.Notify(ctx, alert.Alert{Sismo: fused, Level: alert.LevelSwarm})
+							if err := notifier.Notify(ctx, alert.Alert{Sismo: fused, Level: alert.LevelSwarm}); err != nil {
+								tuiLog("Failed to dispatch swarm notification for %s: %v", fused.Location, err)
+							}
 							if err := coordStateStore.MarkNotified(swarmKey); err != nil {
 								tuiLog("Failed to persist swarm notification key: %v", err)
 							}

@@ -145,7 +145,9 @@ func TestSGCScraperConditionalGet304(t *testing.T) {
 			w.Header().Set("ETag", `"sgc-v1"`)
 			w.Header().Set("Last-Modified", "Mon, 21 Dec 2026 02:26:35 GMT")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(sampleSGCFeedJSON))
+			if _, err := w.Write([]byte(sampleSGCFeedJSON)); err != nil {
+				t.Errorf("write SGC response: %v", err)
+			}
 			return
 		}
 		seenIfNoneMatch = r.Header.Get("If-None-Match")
@@ -199,7 +201,9 @@ func TestSGCScraperCircuitBreaker(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"type":"FeatureCollection","features":[]}`))
+		if _, err := w.Write([]byte(`{"type":"FeatureCollection","features":[]}`)); err != nil {
+			t.Errorf("write SGC response: %v", err)
+		}
 	}))
 	defer ts.Close()
 
@@ -238,7 +242,9 @@ func TestSGCScraperCircuitBreaker(t *testing.T) {
 func TestSGCScraperDeduplicationRetention(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(sampleSGCFeedJSON))
+		if _, err := w.Write([]byte(sampleSGCFeedJSON)); err != nil {
+			t.Errorf("write SGC response: %v", err)
+		}
 	}))
 	defer ts.Close()
 
