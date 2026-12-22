@@ -1,10 +1,7 @@
 ---
 trigger: glob
 description: Go development guardrails
-globs:
-  - "**/*.go"
-  - "go.mod"
-  - "go.sum"
+globs: "**/*.go, go.mod, go.sum"
 ---
 
 # Go Development Guardrails
