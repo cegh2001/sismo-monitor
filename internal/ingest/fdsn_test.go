@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"sismo-monitor/internal/alert"
 	"sismo-monitor/internal/geo"
 )
 
@@ -237,5 +239,49 @@ func TestFDSNClientNotModified304(t *testing.T) {
 	}
 	if seenIfModSince != "Tue, 02 Jan 2026 12:00:00 GMT" {
 		t.Errorf("Expected If-Modified-Since header, got %q", seenIfModSince)
+	}
+}
+
+func TestFDSNClientDispatchesRevision(t *testing.T) {
+	v1 := testQuakeML
+	v2 := strings.Replace(testQuakeML, "<value>4.8</value>", "<value>5.0</value>", 1)
+	var revised atomic.Bool
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		payload := v1
+		if revised.Load() {
+			payload = v2
+		}
+		if _, err := w.Write([]byte(payload)); err != nil {
+			t.Errorf("write FDSN response: %v", err)
+		}
+	}))
+	defer ts.Close()
+
+	client := NewFDSNClient("USGS FDSN", ts.URL, 60*time.Second, nil, nil)
+	out := make(chan alert.Sismo, 10)
+
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("first fetchAndDispatch failed: %v", err)
+	}
+	<-out
+
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("repeat fetchAndDispatch failed: %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("Expected 0 events on unchanged repeat, got %d", len(out))
+	}
+
+	revised.Store(true)
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("revised fetchAndDispatch failed: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("Expected 1 event for revised magnitude, got %d", len(out))
+	}
+	if got := <-out; got.Magnitude != 5.0 {
+		t.Errorf("Expected revised magnitude 5.0, got %.1f", got.Magnitude)
 	}
 }

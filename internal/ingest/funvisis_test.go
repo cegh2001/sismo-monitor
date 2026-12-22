@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"sismo-monitor/internal/alert"
@@ -503,5 +504,51 @@ func TestFunvisisJSONParser_NormalizesTrailingDotDistance(t *testing.T) {
 	want := "9 km al sur      de La Victoria"
 	if events[0].Location != want {
 		t.Errorf("Location = %q, want %q", events[0].Location, want)
+	}
+}
+
+func TestFunvisisDispatchesRevision(t *testing.T) {
+	v1 := `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-67.31,10.15]},"properties":{"phone":"3.7","address":"9 km al sur de La Victoria","city":"17:43","postalCode":"22-12-2026","state":"10.6 km","lat":"10.15","long":"-67.31"}}]}`
+	v2 := `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-67.31,10.15]},"properties":{"phone":"3.9","address":"9 km al sur de La Victoria","city":"17:43","postalCode":"22-12-2026","state":"10.6 km","lat":"10.15","long":"-67.31"}}]}`
+	var revised atomic.Bool
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		payload := v1
+		if revised.Load() {
+			payload = v2
+		}
+		if _, err := w.Write([]byte(payload)); err != nil {
+			t.Errorf("write Funvisis response: %v", err)
+		}
+	}))
+	defer ts.Close()
+
+	scraper := NewFunvisisScraper(nil, nil)
+	scraper.url = ts.URL
+	out := make(chan alert.Sismo, 10)
+
+	if err := scraper.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("first scrapeAndDispatch failed: %v", err)
+	}
+	<-out
+
+	if err := scraper.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("repeat scrapeAndDispatch failed: %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("Expected 0 events on unchanged repeat, got %d", len(out))
+	}
+
+	revised.Store(true)
+	if err := scraper.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("revised scrapeAndDispatch failed: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("Expected 1 event for revised magnitude, got %d", len(out))
+	}
+	if got := <-out; got.Magnitude != 3.9 {
+		t.Errorf("Expected revised magnitude 3.9, got %.1f", got.Magnitude)
 	}
 }

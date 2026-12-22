@@ -31,8 +31,9 @@ type SGCScraper struct {
 	pollInterval time.Duration
 	client       *http.Client
 	logger       func(string, ...interface{})
-	seenEvents   map[string]time.Time
-	mu           sync.Mutex
+	seenEvents       map[string]time.Time
+	seenFingerprints map[string]string
+	mu               sync.Mutex
 
 	// HTTP conditional request validators
 	etag         string
@@ -53,8 +54,9 @@ func NewSGCScraper(logger func(string, ...interface{})) *SGCScraper {
 		pollInterval:   120 * time.Second,
 		client:         &http.Client{Timeout: 20 * time.Second},
 		logger:         logger,
-		seenEvents:     make(map[string]time.Time),
-		cbState:        cbClosed,
+		seenEvents:       make(map[string]time.Time),
+		seenFingerprints: make(map[string]string),
+		cbState:          cbClosed,
 		cooldownPeriod: 5 * time.Minute,
 		maxFails:       5,
 	}
@@ -109,18 +111,16 @@ func (s *SGCScraper) scrapeAndDispatch(ctx context.Context, out chan<- alert.Sis
 	if s.seenEvents == nil {
 		s.seenEvents = make(map[string]time.Time)
 	}
-
-	cutoff := time.Now().Add(-sgcSeenRetention)
-	for id, addedAt := range s.seenEvents {
-		if addedAt.Before(cutoff) {
-			delete(s.seenEvents, id)
-		}
+	if s.seenFingerprints == nil {
+		s.seenFingerprints = make(map[string]string)
 	}
+
+	now := time.Now()
+	pruneSeen(s.seenEvents, s.seenFingerprints, now.Add(-sgcSeenRetention))
 
 	var newEvents []alert.Sismo
 	for _, e := range events {
-		if _, seen := s.seenEvents[e.ID]; !seen {
-			s.seenEvents[e.ID] = time.Now()
+		if shouldDispatchEvent(s.seenEvents, s.seenFingerprints, e, now) {
 			newEvents = append(newEvents, e)
 		}
 	}

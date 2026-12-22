@@ -222,17 +222,24 @@ func parseSpecificLocation(place string, nearby string) string {
 		locationName = strings.TrimSpace(locationName[:open])
 	}
 
+	lowerPlace := strings.ToLower(place)
 	if department != "" {
 		if strings.EqualFold(department, "venezuela") || strings.EqualFold(department, "colombia") {
 			department = cases.Title(language.Spanish).String(strings.ToLower(department))
 		}
 		locationName = strings.Join(strings.Fields(locationName), " ")
 		locationName += ", " + department
-	} else if strings.Contains(strings.ToLower(place), "venezuela") &&
-		!strings.Contains(strings.ToLower(place), "colombia") {
+		if !strings.EqualFold(department, "venezuela") &&
+			!strings.EqualFold(department, "colombia") &&
+			strings.Contains(lowerPlace, "colombia") &&
+			!strings.Contains(lowerPlace, "venezuela") {
+			locationName += ", Colombia"
+		}
+	} else if strings.Contains(lowerPlace, "venezuela") &&
+		!strings.Contains(lowerPlace, "colombia") {
 		locationName += ", Venezuela"
-	} else if strings.Contains(strings.ToLower(place), "colombia") &&
-		!strings.Contains(strings.ToLower(place), "venezuela") {
+	} else if strings.Contains(lowerPlace, "colombia") &&
+		!strings.Contains(lowerPlace, "venezuela") {
 		locationName += ", Colombia"
 	}
 

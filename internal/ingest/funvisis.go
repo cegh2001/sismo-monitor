@@ -37,7 +37,8 @@ type FunvisisScraper struct {
 	client       *http.Client
 	logger       func(string, ...interface{})
 	errNotifier  func(error)
-	seenEvents   map[string]time.Time
+	seenEvents       map[string]time.Time
+	seenFingerprints map[string]string
 }
 
 // NewFunvisisScraper creates a new FunvisisScraper.
@@ -48,7 +49,8 @@ func NewFunvisisScraper(logger func(string, ...interface{}), errNotifier func(er
 		client:       &http.Client{Timeout: 15 * time.Second},
 		logger:       logger,
 		errNotifier:  errNotifier,
-		seenEvents:   make(map[string]time.Time),
+		seenEvents:       make(map[string]time.Time),
+		seenFingerprints: make(map[string]string),
 	}
 }
 
@@ -99,19 +101,17 @@ func (s *FunvisisScraper) scrapeAndDispatch(ctx context.Context, out chan<- aler
 	if s.seenEvents == nil {
 		s.seenEvents = make(map[string]time.Time)
 	}
+	if s.seenFingerprints == nil {
+		s.seenFingerprints = make(map[string]string)
+	}
 
 	// Clean up events older than 24 hours to prevent memory leaks
-	cutoff := time.Now().Add(-24 * time.Hour)
-	for id, addedAt := range s.seenEvents {
-		if addedAt.Before(cutoff) {
-			delete(s.seenEvents, id)
-		}
-	}
+	now := time.Now()
+	pruneSeen(s.seenEvents, s.seenFingerprints, now.Add(-24*time.Hour))
 
 	var newEvents []alert.Sismo
 	for _, e := range events {
-		if _, seen := s.seenEvents[e.ID]; !seen {
-			s.seenEvents[e.ID] = time.Now()
+		if shouldDispatchEvent(s.seenEvents, s.seenFingerprints, e, now) {
 			newEvents = append(newEvents, e)
 		}
 	}

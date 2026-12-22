@@ -267,6 +267,62 @@ func TestSGCScraperDeduplicationRetention(t *testing.T) {
 	}
 }
 
+func TestSGCScraperDispatchesRevision(t *testing.T) {
+	var version atomic.Int32
+	version.Store(1)
+
+	v1 := `{"type":"FeatureCollection","features":[{"type":"Feature","id":"SGC2026rev1","geometry":{"type":"Point","coordinates":[6.89,-72.93,149.0]},"properties":{"mag":2.1,"place":"Santa Bárbara - Santander, Colombia","closerTowns":"Guaca (Santander) a 9 km","utcTime":"2026-12-22 16:26","localTime":"2026-12-22 11:26"}}]}`
+	v2 := `{"type":"FeatureCollection","features":[{"type":"Feature","id":"SGC2026rev1","geometry":{"type":"Point","coordinates":[6.89,-72.93,149.0]},"properties":{"mag":2.2,"place":"Santa Bárbara - Santander, Colombia","closerTowns":"Guaca (Santander) a 9 km","utcTime":"2026-12-22 16:26","localTime":"2026-12-22 11:26"}}]}`
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		payload := v1
+		if version.Load() == 2 {
+			payload = v2
+		}
+		if _, err := w.Write([]byte(payload)); err != nil {
+			t.Errorf("write SGC response: %v", err)
+		}
+	}))
+	defer ts.Close()
+
+	s := NewSGCScraper(nil)
+	s.url = ts.URL
+	out := make(chan alert.Sismo, 10)
+
+	if err := s.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("first scrapeAndDispatch failed: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("Expected 1 event on first fetch, got %d", len(out))
+	}
+	first := <-out
+	if first.Magnitude != 2.1 {
+		t.Fatalf("Expected initial magnitude 2.1, got %.1f", first.Magnitude)
+	}
+
+	// Unchanged repeat should not re-dispatch.
+	if err := s.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("repeat scrapeAndDispatch failed: %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("Expected 0 events for unchanged repeat, got %d", len(out))
+	}
+
+	// Revised magnitude with same ID must re-dispatch.
+	version.Store(2)
+	if err := s.scrapeAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("revised scrapeAndDispatch failed: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("Expected 1 event for revised magnitude, got %d", len(out))
+	}
+	revised := <-out
+	if revised.Magnitude != 2.2 {
+		t.Errorf("Expected revised magnitude 2.2, got %.1f", revised.Magnitude)
+	}
+}
+
 func TestParseSpecificLocation(t *testing.T) {
 	t.Run("Venezuela format", func(t *testing.T) {
 		res := parseSpecificLocation("Venezuela", "Municipios cercanos: Barinas ( Venezuela) a 44 km, Trujillo ( Venezuela) a 54 km")
@@ -287,6 +343,22 @@ func TestParseSpecificLocation(t *testing.T) {
 	t.Run("place country fallback", func(t *testing.T) {
 		res := parseSpecificLocation("Bogota, Colombia", "Bogota a 5 km")
 		expected := "Bogota, Colombia (5 km)"
+		if res != expected {
+			t.Errorf("Expected %q, got %q", expected, res)
+		}
+	})
+
+	t.Run("colombian department appends Colombia", func(t *testing.T) {
+		res := parseSpecificLocation("Santa Bárbara - Santander, Colombia", "Guaca (Santander) a 9 km, Santa Bárbara (Santander) a 12 km")
+		expected := "Guaca, Santander, Colombia (9 km)"
+		if res != expected {
+			t.Errorf("Expected %q, got %q", expected, res)
+		}
+	})
+
+	t.Run("border event keeps department without guessing country", func(t *testing.T) {
+		res := parseSpecificLocation("Venezuela - Colombia, Región Fronteriza", "Saravena (Arauca) a 15 km")
+		expected := "Saravena, Arauca (15 km)"
 		if res != expected {
 			t.Errorf("Expected %q, got %q", expected, res)
 		}

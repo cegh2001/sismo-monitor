@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"sismo-monitor/internal/alert"
@@ -210,5 +211,49 @@ func TestUSGSClientConditionalGet304(t *testing.T) {
 	}
 	if seenIfModifiedSince != "Mon, 01 Jan 2026 00:00:00 GMT" {
 		t.Errorf("Expected If-Modified-Since header, got %q", seenIfModifiedSince)
+	}
+}
+
+func TestUSGSClientDispatchesRevision(t *testing.T) {
+	v1 := `{"type":"FeatureCollection","features":[{"type":"Feature","id":"usrev1","properties":{"mag":2.8,"place":"Maracaibo, Venezuela","time":1720645000000},"geometry":{"type":"Point","coordinates":[-71.6,10.6,10.0]}}]}`
+	v2 := `{"type":"FeatureCollection","features":[{"type":"Feature","id":"usrev1","properties":{"mag":3.0,"place":"Maracaibo, Venezuela","time":1720645000000},"geometry":{"type":"Point","coordinates":[-71.6,10.6,10.0]}}]}`
+	var revised atomic.Bool
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		payload := v1
+		if revised.Load() {
+			payload = v2
+		}
+		if _, err := w.Write([]byte(payload)); err != nil {
+			t.Errorf("write USGS response: %v", err)
+		}
+	}))
+	defer ts.Close()
+
+	client := NewUSGSClient(ts.URL, nil, nil)
+	out := make(chan alert.Sismo, 10)
+
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("first fetchAndDispatch failed: %v", err)
+	}
+	<-out
+
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("repeat fetchAndDispatch failed: %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("Expected 0 events on unchanged repeat, got %d", len(out))
+	}
+
+	revised.Store(true)
+	if err := client.fetchAndDispatch(context.Background(), out); err != nil {
+		t.Fatalf("revised fetchAndDispatch failed: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("Expected 1 event for revised magnitude, got %d", len(out))
+	}
+	if got := <-out; got.Magnitude != 3.0 {
+		t.Errorf("Expected revised magnitude 3.0, got %.1f", got.Magnitude)
 	}
 }

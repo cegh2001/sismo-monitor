@@ -29,8 +29,9 @@ type FDSNClient struct {
 	client        *http.Client
 	logger        func(string, ...interface{})
 	errNotifier   func(error)
-	seenEvents    map[string]time.Time
-	mu            sync.Mutex
+	seenEvents       map[string]time.Time
+	seenFingerprints map[string]string
+	mu               sync.Mutex
 	statsCount    int
 	bootstrapped  bool
 	lastModified  string
@@ -47,7 +48,8 @@ func NewFDSNClient(sourceName string, baseURL string, pollInterval time.Duration
 		client:        &http.Client{Timeout: 15 * time.Second},
 		logger:        logger,
 		errNotifier:   errNotifier,
-		seenEvents:    make(map[string]time.Time),
+		seenEvents:       make(map[string]time.Time),
+		seenFingerprints: make(map[string]string),
 	}
 }
 
@@ -112,17 +114,19 @@ func (c *FDSNClient) fetchAndDispatch(ctx context.Context, out chan<- alert.Sism
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	cutoff := time.Now().Add(-24 * time.Hour)
-	for id, addedAt := range c.seenEvents {
-		if addedAt.Before(cutoff) {
-			delete(c.seenEvents, id)
-		}
+	if c.seenEvents == nil {
+		c.seenEvents = make(map[string]time.Time)
 	}
+	if c.seenFingerprints == nil {
+		c.seenFingerprints = make(map[string]string)
+	}
+
+	now := time.Now()
+	pruneSeen(c.seenEvents, c.seenFingerprints, now.Add(-24*time.Hour))
 
 	var newEvents []alert.Sismo
 	for _, e := range events {
-		if _, seen := c.seenEvents[e.ID]; !seen {
-			c.seenEvents[e.ID] = time.Now()
+		if shouldDispatchEvent(c.seenEvents, c.seenFingerprints, e, now) {
 			newEvents = append(newEvents, e)
 		}
 	}
