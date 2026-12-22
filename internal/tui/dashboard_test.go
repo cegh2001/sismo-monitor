@@ -377,6 +377,25 @@ func TestViewDashboard(t *testing.T) {
 	}
 }
 
+func TestDashboardSourceCounters(t *testing.T) {
+	updateChan := make(chan tea.Msg, 10)
+	m := NewModel(updateChan, "8080")
+	m.Stats = MsgStats{
+		EmscEvents:    1,
+		FunvisisCount: 2,
+		USGSEvents:    3,
+		IrisEvents:    4,
+		SgcEvents:     5,
+		SimEvents:     6,
+	}
+
+	view := stripANSI(m.View())
+	want := "Sources: EMSC:1   | Funvisis:2   | USGS:3   | USGS_FDSN:4   | SGC:5   | Sim:6"
+	if !strings.Contains(view, want) {
+		t.Errorf("Dashboard source counters mismatch:\nwant substring: %q\ngot view:\n%s", want, view)
+	}
+}
+
 func TestSeismicEventColumnsAlignWithHeaders(t *testing.T) {
 	updateChan := make(chan tea.Msg, 10)
 	m := NewModel(updateChan, "8080")

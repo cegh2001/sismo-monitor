@@ -281,9 +281,9 @@ func main() {
 					case "USGS":
 						stats.USGSEvents++
 					case "USGS FDSN":
-						stats.SgcEvents++ // Regional FDSN (replaces decommissioned IRIS)
+						stats.IrisEvents++ // Regional FDSN (replaces decommissioned IRIS)
 					case "SGC":
-						stats.IrisEvents++ // SGC Colombia headless scraper
+						stats.SgcEvents++ // SGC Colombia GeoJSON feed
 					case "Simulation":
 						stats.SimEvents++
 					}

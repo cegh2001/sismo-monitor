@@ -422,3 +422,86 @@ func TestFunvisisShortResponse(t *testing.T) {
 		t.Errorf("Expected 'too short' error, got: %v", err)
 	}
 }
+
+func TestNormalizeFunvisisLocation(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "single digit trailing dot",
+			in:   "9. km al sur      de La Victoria",
+			want: "9 km al sur      de La Victoria",
+		},
+		{
+			name: "single digit trailing dot without space before km",
+			in:   "8.km al sureste  de Valera",
+			want: "8 km al sureste  de Valera",
+		},
+		{
+			name: "decimal distance preserved",
+			in:   "9.5 km al sur de La Victoria",
+			want: "9.5 km al sur de La Victoria",
+		},
+		{
+			name: "integer distance without dot unchanged",
+			in:   "16 km al oeste    de Barquisimeto",
+			want: "16 km al oeste    de Barquisimeto",
+		},
+		{
+			name: "double digit trailing dot",
+			in:   "12. km al norte de Caracas",
+			want: "12 km al norte de Caracas",
+		},
+		{
+			name: "empty string",
+			in:   "",
+			want: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeFunvisisLocation(tc.in)
+			if got != tc.want {
+				t.Errorf("normalizeFunvisisLocation(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFunvisisJSONParser_NormalizesTrailingDotDistance(t *testing.T) {
+	scraper := NewFunvisisScraper(nil, nil)
+
+	mockJSON := `{
+		"type": "FeatureCollection",
+		"features": [
+			{
+				"type": "Feature",
+				"geometry": {"type": "Point", "coordinates": [-67.31, 10.15]},
+				"properties": {
+					"phone": "3.7",
+					"address": "9. km al sur      de La Victoria",
+					"city": "17:43",
+					"postalCode": "22-12-2026",
+					"state": "10.6 km",
+					"lat": "10.15",
+					"long": "-67.31"
+				}
+			}
+		]
+	}`
+
+	events, err := scraper.ParseJSON(mockJSON)
+	if err != nil {
+		t.Fatalf("ParseJSON failed: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("Expected 1 event, got %d", len(events))
+	}
+	want := "9 km al sur      de La Victoria"
+	if events[0].Location != want {
+		t.Errorf("Location = %q, want %q", events[0].Location, want)
+	}
+}

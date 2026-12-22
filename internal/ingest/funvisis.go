@@ -25,8 +25,9 @@ var (
 	reFunvisisTR         = regexp.MustCompile(`(?si)<tr>(.*?)</tr>`)
 	reFunvisisTD         = regexp.MustCompile(`(?si)<td[^>]*>(.*?)</td>`)
 	reFunvisisTag        = regexp.MustCompile(`<[^>]*>`)
-	reFunvisisNonNumeric = regexp.MustCompile(`[^0-9.-]`)
-	reFunvisisFloat      = regexp.MustCompile(`\d+(\.\d+)?`)
+	reFunvisisNonNumeric  = regexp.MustCompile(`[^0-9.-]`)
+	reFunvisisFloat       = regexp.MustCompile(`\d+(\.\d+)?`)
+	reFunvisisTrailingDot = regexp.MustCompile(`(?i)(\d+)\.\s*(km\b)`)
 )
 
 // FunvisisScraper polls the Funvisis website, scraping and parsing recent seismic events.
@@ -324,6 +325,7 @@ func (s *FunvisisScraper) parseRowData(dateStr, timeStr, latStr, lonStr, depthSt
 	eventID := "fun-" + hex.EncodeToString(hasher.Sum(nil))[:12]
 
 	dist := geo.DistanceToLaGuaira(latVal, lonVal)
+	locStr = normalizeFunvisisLocation(locStr)
 	if locStr == "" {
 		locStr = "Venezuelan Region"
 	}
@@ -342,6 +344,10 @@ func (s *FunvisisScraper) parseRowData(dateStr, timeStr, latStr, lonStr, depthSt
 		Distance:  dist,
 		GridCell:  gridCell,
 	}, nil
+}
+
+func normalizeFunvisisLocation(loc string) string {
+	return reFunvisisTrailingDot.ReplaceAllString(loc, "${1} ${2}")
 }
 
 func (s *FunvisisScraper) log(format string, args ...interface{}) {
